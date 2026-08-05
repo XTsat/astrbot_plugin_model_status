@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>模型连通性</title>
+    <link rel="stylesheet" href="./style.css" />
+    <style>
+      /* ---- Tab 导航 ---- */
+      .tab-nav {
+        display: flex;
+        gap: 4px;
+        margin-bottom: 24px;
+        border-bottom: 2px solid var(--border);
+        padding-bottom: 0;
+      }
+
+      .tab-btn {
+        padding: 10px 20px;
+        font-size: 14px;
+        font-weight: 500;
+        font-family: inherit;
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -2px;
+        transition: color 0.15s, border-color 0.15s;
+      }
+
+      .tab-btn:hover {
+        color: var(--text);
+      }
+
+      .tab-btn.active {
+        color: var(--primary);
+        border-bottom-color: var(--primary);
+      }
+
+      .tab-content {
+        display: none;
+      }
+
+      .tab-content.active {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Tab 导航栏 -->
+    <nav class="tab-nav" id="tab-nav">
+      <button class="tab-btn active" data-tab="status" type="button">模型连通性</button>
+      <button class="tab-btn" data-tab="history" type="button">持续检测</button>
+    </nav>
+
+    <!-- ==================== Tab 1: 模型连通性 ==================== -->
+    <div class="tab-content active" id="tab-status">
+      <header class="page-header">
+        <div class="header-top">
+          <div class="header-title-row">
+            <h1>模型连通性</h1>
+            <span class="header-updated" id="header-updated" hidden>
+              <span class="dot"></span>
+              <span id="header-updated-text"></span>
+            </span>
+          </div>
+          <span class="header-overall-status unknown" id="header-overall-status">
+            <span class="dot"></span>
+            <span id="header-overall-text">未检测</span>
+          </span>
+        </div>
+        <div class="header-stats-row" id="header-stats-row">
+          <span class="badge badge-ok" id="badge-ok" hidden>
+            <span class="dot"></span>
+            <span class="badge-count" id="badge-ok-count">0</span>
+            正常
+          </span>
+          <span class="badge badge-slow" id="badge-slow" hidden>
+            <span class="dot"></span>
+            <span class="badge-count" id="badge-slow-count">0</span>
+            较慢
+          </span>
+          <span class="badge badge-fail" id="badge-fail" hidden>
+            <span class="dot"></span>
+            <span class="badge-count" id="badge-fail-count">0</span>
+            错误
+          </span>
+          <span class="badge badge-muted" id="badge-providers">
+            <span class="badge-count" id="badge-provider-count">0</span>
+            个 Provider
+          </span>
+          <span class="badge badge-muted" id="badge-models">
+            <span class="badge-count" id="badge-model-count">0</span>
+            个模型
+          </span>
+        </div>
+        <div class="header-action-row">
+          <button id="btn-test-all" class="btn btn-primary btn-lg" type="button">全部检测</button>
+        </div>
+        <p class="header-summary" id="header-summary" hidden>
+          <span id="summary-concurrency">全局并发 15</span><span class="sep">·</span>
+          <span id="summary-per-provider">单 Provider 3</span><span class="sep">·</span>
+          <span id="summary-period">统计 7 天</span><span class="sep">·</span>
+          <span id="summary-history">历史 0 次</span>
+        </p>
+      </header>
+
+      <p class="hint" id="hint" hidden></p>
+
+      <section class="cards" id="cards" aria-label="模型提供器列表"></section>
+    </div>
+
+    <!-- ==================== Tab 2: 持续检测 ==================== -->
+    <div class="tab-content" id="tab-history">
+      <header class="page-header">
+        <div class="header-text">
+          <h1>持续检测</h1>
+          <p class="subtitle">定时检测模型提供器可用性，并记录历史状态</p>
+        </div>
+        <div class="header-right">
+          <span class="progress-timer" id="progress-timer" hidden>00:00</span>
+          <button id="btn-check-now" class="btn btn-primary" type="button">立即检测</button>
+        </div>
+      </header>
+
+      <section class="banner" id="banner">
+        <span class="banner-dot" id="banner-dot"></span>
+        <span class="banner-text" id="banner-text">加载中...</span>
+      </section>
+
+      <section class="controls">
+        <label class="control control-switch">
+          <span class="control-label">启用持续检测</span>
+          <input type="checkbox" id="toggle-enabled" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+        <label class="control">
+          <span class="control-label">检测间隔</span>
+          <select id="select-interval">
+            <option value="1">每 1 分钟</option>
+            <option value="5" selected>每 5 分钟</option>
+            <option value="15">每 15 分钟</option>
+            <option value="30">每 30 分钟</option>
+            <option value="60">每 60 分钟</option>
+          </select>
+        </label>
+        <label class="control">
+          <span class="control-label">单次超时</span>
+          <select id="select-timeout">
+            <option value="15">15 秒</option>
+            <option value="30" selected>30 秒</option>
+            <option value="60">60 秒</option>
+            <option value="120">120 秒</option>
+          </select>
+        </label>
+      </section>
+
+      <p class="hint" id="hint-history" hidden></p>
+
+      <section class="components" id="components"></section>
+
+      <footer class="legend">
+        <span class="legend-title">延迟:</span>
+        <span class="legend-gradient"></span>
+        <span class="legend-grad-label legend-grad-fast">快</span>
+        <span class="legend-grad-label legend-grad-slow">慢</span>
+        <span class="legend-item legend-fail"></span><span>失败</span>
+        <span class="legend-item legend-none"></span><span>无数据</span>
+      </footer>
+    </div>
+
+    <!-- Tab 切换 -->
+    <script type="module">
+      const tabs = document.querySelectorAll(".tab-btn");
+      const contents = document.querySelectorAll(".tab-content");
+      tabs.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.tab;
+          tabs.forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          contents.forEach((c) => c.classList.remove("active"));
+          document.getElementById("tab-" + target).classList.add("active");
+        });
+      });
+    </script>
+
+    <!-- 模型连通性 JS（模块作用域，独立运行） -->
+    <script type="module" src="./app.js"></script>
+
+    <!-- 持续检测 JS（模块作用域，独立运行） -->
+    <script type="module" src="./history-tab.js"></script>
+  </body>
+</html>

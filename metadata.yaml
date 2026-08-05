@@ -1,6 +1,18 @@
-name: helloworld # 插件唯一识别名，以 astrbot_plugin_ 前缀开头
-display_name: helloworld # 用于展示的名字，可以是方便人类阅读的名字（需要版本 >= v4.5.0，低版本不会报错，请放心填写）
-desc: AstrBot 插件示例。 # 插件简短描述
-version: v1.3.0 # 插件版本号。格式：v1.1.1 或者 v1.1
-author: Soulter # 作者
-repo: https://github.com/Soulter/helloworld # 插件的仓库地址
+name: astrbot_plugin_model_status # 插件唯一识别名，以 astrbot_plugin_ 前缀开头
+display_name: 模型状态检测 # 用于展示的名字，可以是方便人类阅读的名字（需要版本 >= v4.5.0，低版本不会报错，请放心填写）
+desc: 一键检测所有 AstrBot 使用的模型状态，检测模型连通性，及时通知用户模型是否出现异常。 # 插件简短描述
+version: v1.0.0 # 插件版本号。格式：v1.1.1 或者 v1.1
+author: XTsat # 作者
+repo: https://github.com/XTsat/astrbot_plugin_model_status # 插件的仓库地址
+social_link: https://xtsat.cc.cd/posts/202607031752.html   # （可选）你的个人网站、GitHub 主页等
+tags:                                      # （可选）标签列表，用于插件市场分类和搜索
+  - LLM
+  - 模型状态检测
+  - 模型监控
+  - 模型状态
+  - 故障
+  - 模型
+  - 异常
+  - 连通性
+  - 通知
+  - 检测

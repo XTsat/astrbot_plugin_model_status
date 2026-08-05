@@ -1,14 +1,76 @@
-# astrbot-plugin-helloworld
+# astrbot_plugin_model_status
 
-AstrBot 插件模板 / A template plugin for AstrBot plugin feature
+AstrBot 插件:在 AstrBot WebUI 中检测所有已配置模型提供器的可用性。
 
-> [!NOTE]
-> This repo is just a template of [AstrBot](https://github.com/AstrBotDevs/AstrBot) Plugin.
-> 
-> [AstrBot](https://github.com/AstrBotDevs/AstrBot) is an agentic assistant for both personal and group conversations. It can be deployed across dozens of mainstream instant messaging platforms, including QQ, Telegram, Feishu, DingTalk, Slack, LINE, Discord, Matrix, etc. In addition, it provides a reliable and extensible conversational AI infrastructure for individuals, developers, and teams. Whether you need a personal AI companion, an intelligent customer support agent, an automation assistant, or an enterprise knowledge base, AstrBot enables you to quickly build AI applications directly within your existing messaging workflows.
+## 功能
 
-# Supports
+- **WebUI 检测面板**:插件安装并启用后,在 WebUI 插件详情页的「模型状态检测」页面中,以卡片形式展示 AstrBot 已加载的全部模型提供器。
+- **一键全部检测**:并发检测所有提供器,通过 SSE 实时刷新每个提供器的检测状态、耗时与错误信息。
+- **单项检测**:对单个提供器单独发起可用性检测。
+- **按提供商分组**:同一提供商(适配器)配置的多个模型合并展示在同一张卡片中,可对每个模型单独检测。
+- **多能力类型覆盖**:聊天对话、语音识别 (STT)、语音合成 (TTS)、向量嵌入 (Embedding)、重排序 (Rerank) 五类提供器均可检测。
+- **可选持续检测**:在「持续检测」页面可开启定时检测(间隔 1~60 分钟可配),自动记录每次检测结果,并以状态页(status page)风格展示全局状态、24h/7d 可用率和最近 7 天逐小时时间线。
 
-- [AstrBot Repo](https://github.com/AstrBotDevs/AstrBot)
-- [AstrBot Plugin Development Docs (Chinese)](https://docs.astrbot.app/dev/star/plugin-new.html)
-- [AstrBot Plugin Development Docs (English)](https://docs.astrbot.app/en/dev/star/plugin-new.html)
+## 检测原理
+
+插件直接复用 AstrBot 各提供器基类内置的 `test()` 健康检查方法,不额外消耗 token 或做重复实现:
+
+| 能力类型 | 检测动作 |
+| --- | --- |
+| 聊天对话 | 发送 `REPLY PONG ONLY` 最小请求,等待模型响应 |
+| 语音识别 (STT) | 转录音频健康检查示例文件 |
+| 语音合成 (TTS) | 生成一段音频并校验文件有效性 |
+| 向量嵌入 (Embedding) | 对文本执行一次嵌入请求 |
+| 重排序 (Rerank) | 执行一次最小化重排序请求 |
+
+检测为只读操作,不写入会话历史,不影响正常对话。
+
+## 安装
+
+将本插件目录放入 AstrBot 的 `data/plugins/` 下,或在 WebUI 插件市场/安装页中通过仓库地址安装,然后在插件列表中启用即可。
+
+要求 AstrBot `>= 4.5.7`(插件 Pages 与 Web API 机制)。
+
+## 使用
+
+### 模型状态检测页面
+
+1. 打开 AstrBot WebUI,进入「插件」页面,点击本插件卡片进入详情页。
+2. 打开「模型状态检测」页面,同一提供商(适配器)配置的多个模型会合并展示在同一分组中。
+3. 点击「全部检测」或单个模型行上的「检测」按钮。
+4. 状态徽章含义:
+   - 灰色「未检测」:尚未检测或检测已被中断。
+   - 蓝色「检测中」:正在请求该提供器。
+   - 绿色「正常」:提供器可用,徽章旁显示耗时(ms)。
+   - 红色「失败」:提供器不可用,展开可查看错误摘要。
+
+### 持续检测页面(可选)
+
+1. 打开「持续检测」页面,开启「启用持续检测」开关,并选择检测间隔(默认每 5 分钟)与单次超时。
+2. 设置保存后立即生效,后台按间隔自动检测全部已加载提供器,结果写入历史记录(`data/plugins/astrbot_plugin_model_status/history.json`)。
+3. 「立即检测」可随时手动触发一轮检测,同样会写入历史。
+4. 页面以状态页风格展示:顶部为全局状态横幅(所有系统运行正常 / 部分组件失败 / 尚未开始),每个组件显示当前状态、24h 与 7d 可用率、最近检测时间,以及最近 7 天逐小时的状态时间线(绿=该小时全部正常,红=有失败,灰=无数据)。
+5. 每个提供器最多保留 2000 条历史记录,超出自动裁剪。
+
+## 后端 API(供插件页面调用)
+
+| 路由 | 方法 | 说明 |
+| --- | --- | --- |
+| `/astrbot_plugin_model_status/list` | GET | 列出所有已加载的模型提供器及元信息 |
+| `/astrbot_plugin_model_status/test` | POST | 检测单个提供器,请求体 `{"id": "...", "timeout"?: number}` |
+| `/astrbot_plugin_model_status/test_all` | GET | SSE 流式检测全部(或 `id=` 指定的部分)提供器 |
+| `/astrbot_plugin_model_status/continuous/status` | GET | 获取持续检测设置、全局状态与各提供器汇总(含 7×24h 时间线) |
+| `/astrbot_plugin_model_status/continuous/settings` | POST | 更新持续检测设置 `{"enabled"?, "interval_minutes"?, "timeout"?, "max_records_per_provider"?}` |
+| `/astrbot_plugin_model_status/continuous/check_now` | GET | SSE 立即执行一轮持续检测,结果写入历史 |
+
+## 常见问题
+
+- **页面显示「当前没有已加载的模型提供器」**:请先在 WebUI「模型提供商」页面添加并**启用**提供器,然后重载本插件或刷新页面。
+- **检测超时**:默认单提供器超时 45 秒(持续检测默认 30 秒),网络环境较差时可在「持续检测」页面调整,或在代码中修改 `DEFAULT_TIMEOUT`。
+- **错误信息截断**:错误详情最多保留 500 字符,完整日志见 AstrBot 控制台。
+- **持续检测不生效**:确认「启用持续检测」开关已打开;开关状态保存在插件数据目录,插件重载后仍会保留。
+- **历史记录占用空间**:默认每个提供器保留 2000 条(约几十 KB),可在设置中调整 `max_records_per_provider`。
+
+## 许可
+
+[MIT](LICENSE)
