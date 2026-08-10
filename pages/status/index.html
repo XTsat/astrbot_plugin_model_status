@@ -137,22 +137,64 @@
         </label>
         <label class="control">
           <span class="control-label">检测间隔</span>
-          <select id="select-interval">
-            <option value="1">每 1 分钟</option>
-            <option value="5" selected>每 5 分钟</option>
-            <option value="15">每 15 分钟</option>
-            <option value="30">每 30 分钟</option>
-            <option value="60">每 60 分钟</option>
-          </select>
+          <input type="number" id="select-interval" value="60" min="1" max="1440" step="1" />
+          <span class="control-unit">分钟</span>
         </label>
         <label class="control">
           <span class="control-label">单次超时</span>
-          <select id="select-timeout">
-            <option value="15">15 秒</option>
-            <option value="30" selected>30 秒</option>
-            <option value="60">60 秒</option>
-            <option value="120">120 秒</option>
-          </select>
+          <input type="number" id="select-timeout" value="60" min="5" max="300" step="1" />
+          <span class="control-unit">秒</span>
+        </label>
+      </section>
+
+      <section class="controls" id="notify-controls" hidden>
+        <label class="control control-switch">
+          <span class="control-label">失败通知</span>
+          <input type="checkbox" id="toggle-notify" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+        <label class="control">
+          <span class="control-label">连续失败次数</span>
+          <input type="number" id="select-notify-threshold" value="1" min="1" max="100" step="1" />
+          <span class="control-unit">次</span>
+        </label>
+        <label class="control">
+          <span class="control-label">通知冷却</span>
+          <input type="number" id="select-notify-cooldown" value="360" min="1" max="1440" step="1" />
+          <span class="control-unit">分钟(单模型)</span>
+        </label>
+        <label class="control">
+          <span class="control-label">全局冷却</span>
+          <input type="number" id="select-global-cooldown" value="30" min="1" max="1440" step="1" />
+          <span class="control-unit">分钟</span>
+        </label>
+        <label class="control control-switch">
+          <span class="control-label">通知管理员</span>
+          <input type="checkbox" id="toggle-notify-admins" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+        <div class="notify-targets" id="notify-targets" hidden>
+          <span id="notify-targets-body"></span>
+        </div>
+      </section>
+
+      <section class="controls" id="dnd-controls" hidden>
+        <label class="control control-switch">
+          <span class="control-label">免打扰</span>
+          <input type="checkbox" id="toggle-dnd" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+        <label class="control">
+          <span class="control-label">开始时间</span>
+          <input type="number" id="select-dnd-start" value="22" min="0" max="23" step="1" />
+          <span class="control-unit">:</span>
+          <input type="number" id="select-dnd-start-min" value="0" min="0" max="59" step="1" />
+        </label>
+        <label class="control">
+          <span class="control-label">结束时间</span>
+          <input type="number" id="select-dnd-end" value="8" min="0" max="23" step="1" />
+          <span class="control-unit">:</span>
+          <input type="number" id="select-dnd-end-min" value="0" min="0" max="59" step="1" />
         </label>
       </section>
 

@@ -924,6 +924,10 @@ async function init() {
       }
       state.providers.set(p.id, p);
     }
+    // 根据加载的历史记录恢复累计检测次数
+    state.totalChecks = [...state.providers.values()].reduce(
+      (sum, p) => sum + (p.history || []).length, 0,
+    );
     renderAll();
     // 将历史数据渲染到已创建的 DOM 中
     for (const p of state.providers.values()) {

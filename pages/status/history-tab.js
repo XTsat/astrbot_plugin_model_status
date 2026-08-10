@@ -20,6 +20,20 @@ const els = {
   toggleEnabled: document.getElementById("toggle-enabled"),
   selectInterval: document.getElementById("select-interval"),
   selectTimeout: document.getElementById("select-timeout"),
+  toggleNotify: document.getElementById("toggle-notify"),
+  selectNotifyThreshold: document.getElementById("select-notify-threshold"),
+  selectNotifyCooldown: document.getElementById("select-notify-cooldown"),
+  selectGlobalCooldown: document.getElementById("select-global-cooldown"),
+  notifyControls: document.getElementById("notify-controls"),
+  toggleDnd: document.getElementById("toggle-dnd"),
+  selectDndStart: document.getElementById("select-dnd-start"),
+  selectDndEnd: document.getElementById("select-dnd-end"),
+  selectDndStartMin: document.getElementById("select-dnd-start-min"),
+  selectDndEndMin: document.getElementById("select-dnd-end-min"),
+  dndControls: document.getElementById("dnd-controls"),
+  toggleNotifyAdmins: document.getElementById("toggle-notify-admins"),
+  notifyTargets: document.getElementById("notify-targets"),
+  notifyTargetsBody: document.getElementById("notify-targets-body"),
   hint: document.getElementById("hint-history"),
   components: document.getElementById("components"),
   progressTimer: document.getElementById("progress-timer"),
@@ -286,6 +300,18 @@ function applySettingsToForm() {
   els.toggleEnabled.checked = Boolean(s.enabled);
   els.selectInterval.value = String(s.interval_minutes);
   els.selectTimeout.value = String(s.timeout);
+  els.toggleNotify.checked = Boolean(s.failure_notify_enabled);
+  els.selectNotifyThreshold.value = String(s.failure_notify_threshold);
+  els.selectNotifyCooldown.value = String(s.failure_notify_cooldown_minutes);
+  els.selectGlobalCooldown.value = String(s.failure_notify_global_cooldown_minutes ?? 30);
+  els.notifyControls.hidden = !s.enabled;
+  els.notifyTargets.hidden = !s.enabled;
+  els.toggleDnd.checked = Boolean(s.failure_notify_dnd_enabled);
+  els.selectDndStart.value = String(s.failure_notify_dnd_start_hour);
+  els.selectDndStartMin.value = String(s.failure_notify_dnd_start_minute ?? 0);
+  els.selectDndEnd.value = String(s.failure_notify_dnd_end_hour);
+  els.selectDndEndMin.value = String(s.failure_notify_dnd_end_minute ?? 0);
+  els.dndControls.hidden = !s.enabled || !s.failure_notify_enabled;
 }
 
 function settingsBody() {
@@ -293,6 +319,15 @@ function settingsBody() {
     enabled: els.toggleEnabled.checked,
     interval_minutes: parseInt(els.selectInterval.value, 10),
     timeout: parseFloat(els.selectTimeout.value),
+    failure_notify_enabled: els.toggleNotify.checked,
+    failure_notify_threshold: parseInt(els.selectNotifyThreshold.value, 10),
+    failure_notify_cooldown_minutes: parseInt(els.selectNotifyCooldown.value, 10),
+    failure_notify_global_cooldown_minutes: parseInt(els.selectGlobalCooldown.value, 10),
+    failure_notify_dnd_enabled: els.toggleDnd.checked,
+    failure_notify_dnd_start_hour: parseInt(els.selectDndStart.value, 10),
+    failure_notify_dnd_end_hour: parseInt(els.selectDndEnd.value, 10),
+    failure_notify_dnd_start_minute: parseInt(els.selectDndStartMin.value, 10),
+    failure_notify_dnd_end_minute: parseInt(els.selectDndEndMin.value, 10),
   };
 }
 
@@ -300,6 +335,9 @@ async function saveSettings() {
   try {
     const data = await bridge.apiPost("continuous/settings", settingsBody());
     state.settings = data.settings;
+    els.notifyControls.hidden = !data.settings.enabled;
+    els.notifyTargets.hidden = !data.settings.enabled;
+    els.dndControls.hidden = !data.settings.enabled || !data.settings.failure_notify_enabled;
     showHint(
       `设置已保存${data.settings.enabled ? "，持续检测已启用" : "，持续检测已停用"}`,
       false,
@@ -327,14 +365,57 @@ async function refreshStatus() {
   }
 }
 
+// ---------- 通知配置显示 ----------
+
+function renderNotifyTargets(cfg) {
+  els.toggleNotifyAdmins.checked = cfg.notify_admins !== false;
+  const targets = cfg.notify_targets || [];
+  if (targets.length === 0) {
+    els.notifyTargets.hidden = true;
+    return;
+  }
+  const parts = targets.map(
+    (t) =>
+      `<code>${escapeHtml(t.platform)}</code> ${escapeHtml(t.message_type)} <code>${escapeHtml(t.session_id)}</code>`
+  );
+  els.notifyTargetsBody.innerHTML = `其它通知通道：${parts.join("，")}`;
+  els.notifyTargets.hidden = false;
+}
+
+async function refreshNotifyTargets() {
+  try {
+    const nc = await bridge.apiGet("notify_config");
+    renderNotifyTargets(nc);
+  } catch (_) { /* 静默降级 */ }
+}
+
+async function saveNotifyAdmins() {
+  try {
+    await bridge.apiPost("notify_config", { notify_admins: els.toggleNotifyAdmins.checked });
+  } catch (error) {
+    showHint(`保存失败：${error.message || error}`, true);
+  }
+}
+
 // ---------- 初始化 ----------
 
 async function init() {
   await bridge.ready();
+  await refreshNotifyTargets();
   els.btnCheckNow.addEventListener("click", checkNow);
   els.toggleEnabled.addEventListener("change", saveSettings);
   els.selectInterval.addEventListener("change", saveSettings);
   els.selectTimeout.addEventListener("change", saveSettings);
+  els.toggleNotify.addEventListener("change", saveSettings);
+  els.selectNotifyThreshold.addEventListener("change", saveSettings);
+  els.selectNotifyCooldown.addEventListener("change", saveSettings);
+  els.selectGlobalCooldown.addEventListener("change", saveSettings);
+  els.toggleNotifyAdmins.addEventListener("change", saveNotifyAdmins);
+  els.toggleDnd.addEventListener("change", saveSettings);
+  els.selectDndStart.addEventListener("change", saveSettings);
+  els.selectDndEnd.addEventListener("change", saveSettings);
+  els.selectDndStartMin.addEventListener("change", saveSettings);
+  els.selectDndEndMin.addEventListener("change", saveSettings);
   window.addEventListener("beforeunload", () => {
     if (state.subId) {
       bridge.unsubscribeSSE(state.subId);

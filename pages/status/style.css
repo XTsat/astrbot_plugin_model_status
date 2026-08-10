@@ -753,7 +753,7 @@ body {
   color: var(--text-secondary);
 }
 
-.control select {
+.control input[type="number"] {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 6px 10px;
@@ -761,12 +761,25 @@ body {
   font-family: inherit;
   color: var(--text);
   background: var(--card-bg);
-  cursor: pointer;
+  width: 72px;
+  text-align: center;
   transition: border-color 0.15s;
+  -moz-appearance: textfield;
 }
 
-.control select:hover {
+.control input[type="number"]:hover {
   border-color: var(--primary);
+}
+
+.control input[type="number"]:focus {
+  border-color: var(--primary);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+.control-unit {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 /* 开关 */
@@ -1018,6 +1031,16 @@ body {
   white-space: nowrap;
   letter-spacing: 0.5px;
 }
+
+/* 通知目标显示（融合到设置中） */
+.notify-targets {
+  width: 100%;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+  margin-top: 4px;
+}
+.notify-targets code { font-size: 11px; }
 
 /* ---- 持续检测响应式 ---- */
 

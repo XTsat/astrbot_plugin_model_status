@@ -1,0 +1,50 @@
+{
+  "render_mode": {
+    "description": "命令渲染方式（/模型状态 命令的输出格式）",
+    "type": "string",
+    "hint": "Pillow: 纯 Python 绘制，最轻量，深色表格卡片。\nPlaywright: 浏览器截图（需自行安装：playwright install chromium）。\nText: 纯文本，无额外依赖。",
+    "default": "pillow",
+    "options": ["pillow", "playwright", "text"]
+  },
+  "notify_admins": {
+    "description": "是否通知 AstrBot 配置中的管理员",
+    "type": "bool",
+    "hint": "关闭后仅通知自定义目标。",
+    "default": true
+  },
+  "notify_targets": {
+    "description": "自定义通知目标",
+    "type": "template_list",
+    "hint": "可添加群聊或私聊作为通知目标，与管理员通知并存。",
+    "default": [],
+    "templates": {
+      "target": {
+        "name": "通知目标",
+        "hint": "填写平台名、消息类型和会话ID。",
+        "display_item": "session_id",
+        "hide_hint_in_list": true,
+        "items": {
+          "platform": {
+            "description": "平台名",
+            "type": "string",
+            "hint": "如 aiocqhttp（QQ）、qbot、webchat 等",
+            "default": "aiocqhttp"
+          },
+          "message_type": {
+            "description": "消息类型",
+            "type": "string",
+            "hint": "FriendMessage（私聊）或 GroupMessage（群聊）",
+            "default": "FriendMessage",
+            "options": ["FriendMessage", "GroupMessage"]
+          },
+          "session_id": {
+            "description": "会话ID",
+            "type": "string",
+            "hint": "私聊填QQ号，群聊填群号",
+            "default": ""
+          }
+        }
+      }
+    }
+  }
+}

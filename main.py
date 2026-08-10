@@ -4,19 +4,28 @@
 - 「模型状态」面板(pages/status/):手动检测所有已加载模型提供器的可用性。
 - 「持续检测」面板(pages/history/):可选定时检测并记录历史状态,
   以状态页(status page)形式展示可用率与 7×24 小时状态时间线。
+- 连续失败通知:当某个提供器连续失败达到阈值(可配置,默认 3 次)时,
+  自动向管理员账号发送通知消息,并支持冷却时间防止重复骚扰。
 
 后端基于插件 Pages 机制注册 Web API,检测数据持久化于
 data/plugins/astrbot_plugin_model_status/ 目录。
 """
 
 import asyncio
+import base64
+import io
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
 from astrbot.api import logger
+from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 from astrbot.api.web import error_response, json_response, request, stream_response
+from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.astr_message_event import MessageSesion
+from astrbot.core.platform.message_type import MessageType
 from astrbot.core.provider.entities import ProviderType
 from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
@@ -36,6 +45,15 @@ DEFAULT_SETTINGS = {
     "interval_minutes": 5,  # 检测间隔(分钟)
     "timeout": 30.0,  # 单个提供器检测超时(秒)
     "max_records_per_provider": 2000,  # 每个提供器最多保留的历史记录条数
+    "failure_notify_enabled": False,  # 是否启用连续失败通知
+    "failure_notify_threshold": 1,  # 连续失败多少次后通知管理员
+    "failure_notify_cooldown_minutes": 360,  # 单模型通知间隔(分钟,同一提供器两次通知的最小间隔)
+    "failure_notify_global_cooldown_minutes": 30,  # 全局通知间隔(分钟,任意通知后此时间内不发送其他通知)
+    "failure_notify_dnd_enabled": False,  # 是否启用免打扰(在指定时段延迟推送)
+    "failure_notify_dnd_start_hour": 22,  # 免打扰开始时间(小时,0-23)
+    "failure_notify_dnd_start_minute": 0,  # 免打扰开始时间(分钟,0-59)
+    "failure_notify_dnd_end_hour": 8,  # 免打扰结束时间(小时,0-23)
+    "failure_notify_dnd_end_minute": 0,  # 免打扰结束时间(分钟,0-59)
 }
 
 # 状态页时间线的小时桶数量(最近 7 天 × 24 小时)
@@ -58,8 +76,9 @@ PROVIDER_TYPE_LABELS = {
     "1.0.0",
 )
 class ModelStatusPlugin(Star):
-    def __init__(self, context: Context):
+    def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
+        self.plugin_config = config  # _conf_schema.json 的配置
         context.register_web_api(
             f"/{PLUGIN_NAME}/list",
             self.api_list_providers,
@@ -101,6 +120,30 @@ class ModelStatusPlugin(Star):
             self.api_disable_provider,
             ["POST"],
             "禁用指定模型提供器",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/failure_status",
+            self.api_failure_status,
+            ["GET"],
+            "获取连续失败状态与通知设置",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/failure_reset",
+            self.api_failure_reset,
+            ["POST"],
+            "重置指定提供器的连续失败计数",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/notify_config",
+            self.api_notify_config,
+            ["GET"],
+            "获取通知目标配置(来自 _conf_schema.json)",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/notify_config",
+            self.api_notify_config_update,
+            ["POST"],
+            "更新通知配置(来自 _conf_schema.json)",
         )
         self._data_lock = asyncio.Lock()
         self._check_task = None
@@ -466,6 +509,376 @@ class ModelStatusPlugin(Star):
                 encoding="utf-8",
             )
 
+    def _failure_state_path(self) -> Path:
+        """返回连续失败状态文件的路径。"""
+        return self._data_dir() / "failure_state.json"
+
+    def _load_failure_state(self) -> dict:
+        """读取连续失败跟踪状态,文件不存在或损坏时返回默认值。"""
+        try:
+            data = json.loads(self._failure_state_path().read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "consecutive_failures": data.get("consecutive_failures", {}),
+                    "last_notify_ts": data.get("last_notify_ts", {}),
+                    "last_global_notify_ts": data.get("last_global_notify_ts", 0),
+                }
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            logger.error(f"[{PLUGIN_NAME}] 读取连续失败状态失败: {exc}")
+        return {"consecutive_failures": {}, "last_notify_ts": {}, "last_global_notify_ts": 0, "pending_notifications": []}
+
+    async def _save_failure_state(self, state: dict) -> None:
+        """保存连续失败跟踪状态到 failure_state.json。"""
+        async with self._data_lock:
+            self._data_dir().mkdir(parents=True, exist_ok=True)
+            self._failure_state_path().write_text(
+                json.dumps(state, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+    async def _update_failure_counts(self, results: list) -> None:
+        """根据本轮检测结果更新各提供器的连续失败计数。
+
+        - ok=True → 重置该提供器计数为 0
+        - ok=False → 递增该提供器计数
+        """
+        state = self._load_failure_state()
+        cf = state.setdefault("consecutive_failures", {})
+        for r in results:
+            pid = r["id"]
+            if r["ok"]:
+                cf[pid] = 0
+            else:
+                cf[pid] = cf.get(pid, 0) + 1
+        state["consecutive_failures"] = cf
+        await self._save_failure_state(state)
+
+    def _build_notify_targets(self) -> list[dict]:
+        """构建通知目标列表,合并管理员(如开关打开)和自定义通知目标。"""
+        targets = []
+
+        # 获取运行中的平台实例(统一使用 meta().id 作为 platform_name)
+        platforms = []
+        try:
+            platforms = self.context.platform_manager.get_insts()
+        except AttributeError:
+            try:
+                platforms = self.context.platform_manager.platform_insts
+            except AttributeError:
+                pass
+
+        # 平台名→平台ID映射(支持用户填写平台别名)
+        platform_map: dict[str, str] = {}
+        for p in platforms:
+            pid = p.meta().id
+            platform_map[pid] = pid
+            platform_map[p.meta().name] = pid  # 别名映射
+
+        # ① 自定义通知目标(来自 _conf_schema.json)
+        cfg = self.plugin_config or {}
+        custom_targets = cfg.get("notify_targets", [])
+        if isinstance(custom_targets, list):
+            for t in custom_targets:
+                if not isinstance(t, dict):
+                    continue
+                user_platform = str(t.get("platform", "")).strip()
+                session_id = str(t.get("session_id", "")).strip()
+                if not user_platform or not session_id:
+                    continue
+                # 匹配用户填写的平台名到运行中平台的 meta().id
+                resolved = platform_map.get(user_platform, user_platform)
+                if resolved != user_platform:
+                    logger.info(f"[{PLUGIN_NAME}] 平台 '{user_platform}' 已匹配到 '{resolved}'")
+                targets.append({
+                    "platform_name": resolved,
+                    "message_type": (
+                        MessageType.FRIEND_MESSAGE
+                        if str(t.get("message_type", "")) == "FriendMessage"
+                        else MessageType.GROUP_MESSAGE
+                    ),
+                    "session_id": session_id,
+                    "label": "自定义目标",
+                })
+
+        # ② 管理员(来自 _conf_schema.json)
+        if cfg.get("notify_admins", True):
+            admin_ids = []
+            try:
+                ids = self.context._config.get("admins_id", [])
+                if isinstance(ids, list):
+                    admin_ids = [str(a) for a in ids]
+            except Exception:
+                try:
+                    ids = getattr(self.context._config, "admins_id", [])
+                    if isinstance(ids, list):
+                        admin_ids = [str(a) for a in ids]
+                except Exception:
+                    pass
+
+            for p in platforms:
+                platform_name = p.meta().id
+                for admin_id in admin_ids:
+                    targets.append({
+                        "platform_name": platform_name,
+                        "message_type": MessageType.FRIEND_MESSAGE,
+                        "session_id": admin_id,
+                        "label": f"管理员({admin_id})",
+                    })
+
+        return targets
+
+    async def _send_admin_notification(
+        self, provider_id: str, consecutive_count: int, last_error: str | None
+    ) -> None:
+        """向通知目标发送连续失败通知消息。"""
+        targets = self._build_notify_targets()
+        if not targets:
+            logger.warning(f"[{PLUGIN_NAME}] 无通知目标(未配置管理员且无自定义目标),跳过通知")
+            return
+
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        notification_text = (
+            f"⚠️ 模型提供器 {provider_id} 已连续失败 {consecutive_count} 次,请检查!\n"
+            f"失败时间: {now_str}\n"
+            f"最近错误: {last_error or '未知'}"
+        )
+
+        sent = False
+        for t in targets:
+            try:
+                message_type = t["message_type"]
+                if isinstance(message_type, str):
+                    message_type = (
+                        MessageType.FRIEND_MESSAGE
+                        if message_type == "FriendMessage"
+                        else MessageType.GROUP_MESSAGE
+                    )
+                session = MessageSesion(
+                    platform_name=t["platform_name"],
+                    message_type=message_type,
+                    session_id=t["session_id"],
+                )
+                message_chain = MessageChain().message(notification_text)
+                await self.context.send_message(session, message_chain)
+                sent = True
+                logger.info(
+                    f"[{PLUGIN_NAME}] 已向 {t['label']} (平台={t['platform_name']}) 发送通知"
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"[{PLUGIN_NAME}] 向 {t['label']} (平台={t['platform_name']}) 发送通知失败: {exc}"
+                )
+
+        if not sent:
+            logger.warning(f"[{PLUGIN_NAME}] 所有通知发送均失败: {provider_id} 连续失败 {consecutive_count} 次")
+
+    def _is_in_dnd(self, settings: dict) -> bool:
+        """判断当前时间是否在免打扰时段内。
+
+        支持跨天时段(如 22:00-08:00):start > end 时表示跨天。
+        """
+        if not settings.get("failure_notify_dnd_enabled", False):
+            return False
+        now = time.localtime()
+        now_minutes = now.tm_hour * 60 + now.tm_min
+        start_h = max(0, min(23, int(settings.get("failure_notify_dnd_start_hour", 22))))
+        start_m = max(0, min(59, int(settings.get("failure_notify_dnd_start_minute", 0))))
+        end_h = max(0, min(23, int(settings.get("failure_notify_dnd_end_hour", 8))))
+        end_m = max(0, min(59, int(settings.get("failure_notify_dnd_end_minute", 0))))
+        start_minutes = start_h * 60 + start_m
+        end_minutes = end_h * 60 + end_m
+        if start_minutes <= end_minutes:
+            return start_minutes <= now_minutes < end_minutes
+        else:
+            # 跨天时段: 如 22:00-08:00 → 22:00~23:59 或 00:00~08:00
+            return now_minutes >= start_minutes or now_minutes < end_minutes
+
+    async def _send_pending_notifications(self, settings: dict) -> None:
+        """发送失败状态中积压的延迟通知(仅在非免打扰时段调用)。
+
+        按提供器逐个排队发送(间隔 3 秒),避免同时轰炸管理员。
+        每个提供器发送后更新全局冷却时间戳,后续提供器受全局冷却约束。
+        """
+        state = self._load_failure_state()
+        pending = state.get("pending_notifications", [])
+        if not pending:
+            return
+
+        # 获取当前仍在失败的提供器 ID 集合
+        current_failures = {
+            pid for pid, cnt in state.get("consecutive_failures", {}).items() if cnt > 0
+        }
+
+        # 去重并分类
+        still_failing: dict[str, dict] = {}
+        recovered: dict[str, dict] = {}
+        for item in pending:
+            pid = item["provider_id"]
+            if pid in current_failures:
+                still_failing[pid] = item
+            else:
+                recovered[pid] = item
+
+        now = int(time.time())
+        lnt = state.setdefault("last_notify_ts", {})
+        last_global = state.get("last_global_notify_ts", 0)
+        per_provider_secs = max(1, int(settings.get("failure_notify_cooldown_minutes", 360))) * 60
+        global_secs = max(1, int(settings.get("failure_notify_global_cooldown_minutes", 30))) * 60
+
+        # 全局冷却检查:冷却期内暂不发送,保留在 pending 中
+        if now - last_global < global_secs:
+            logger.info(f"[{PLUGIN_NAME}] 全局冷却期内,{len(pending)} 条积压通知暂不发送")
+            return
+
+        # 仍在失败的:逐个排队发送(间隔 3 秒)
+        for pid, item in still_failing.items():
+            if now - lnt.get(pid, 0) < per_provider_secs:
+                continue
+            await self._send_admin_notification(
+                pid, item["consecutive_count"], item.get("error")
+            )
+            lnt[pid] = now
+            last_global = now
+            # 排队间隔,下一条等 3 秒再发
+            await asyncio.sleep(3)
+
+        # 已恢复的:发送恢复通知(不受冷却限制)
+        for pid, item in recovered.items():
+            await self._send_admin_recovery_notification(
+                pid, item["consecutive_count"]
+            )
+            await asyncio.sleep(2)
+
+        state["pending_notifications"] = []
+        state["last_notify_ts"] = lnt
+        state["last_global_notify_ts"] = last_global
+        await self._save_failure_state(state)
+
+    async def _send_admin_recovery_notification(
+        self, provider_id: str, fail_count: int
+    ) -> None:
+        """向通知目标发送提供器已恢复正常的通知。"""
+        targets = self._build_notify_targets()
+        if not targets:
+            return
+
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        recovery_text = (
+            f"✅ 模型提供器 {provider_id} 已恢复正常。\n"
+            f"(此前连续失败 {fail_count} 次，恢复时间: {now_str})"
+        )
+
+        for t in targets:
+            try:
+                message_type = t["message_type"]
+                if isinstance(message_type, str):
+                    message_type = (
+                        MessageType.FRIEND_MESSAGE
+                        if message_type == "FriendMessage"
+                        else MessageType.GROUP_MESSAGE
+                    )
+                session = MessageSesion(
+                    platform_name=t["platform_name"],
+                    message_type=message_type,
+                    session_id=t["session_id"],
+                )
+                message_chain = MessageChain().message(recovery_text)
+                await self.context.send_message(session, message_chain)
+                logger.info(
+                    f"[{PLUGIN_NAME}] 已向 {t['label']} 发送恢复通知: {provider_id}"
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"[{PLUGIN_NAME}] 发送恢复通知失败({t['label']}): {exc}"
+                )
+
+    async def _check_and_notify(self, results: list) -> None:
+        """检查连续失败阈值并在满足条件时发送管理员通知。
+
+        免打扰机制:
+        - 在免打扰时段内,通知不会立即发送,而是写入 pending_notifications 队列。
+        - 每轮检测开始时,先检查是否有积压的延迟通知,非免打扰时段则立即发送。
+        - 冷却时间在发送成功后生效(无论立即还是延迟)。
+        """
+        await self._update_failure_counts(results)
+        settings = self._load_settings()
+        if not settings.get("failure_notify_enabled", False):
+            # 静默跳过,不刷日志。如需通知,请在 WebUI 开启「失败通知」开关。
+            return
+        threshold = max(1, int(settings.get("failure_notify_threshold", 1)))
+        per_provider_secs = max(1, int(settings.get("failure_notify_cooldown_minutes", 360))) * 60
+        global_secs = max(1, int(settings.get("failure_notify_global_cooldown_minutes", 30))) * 60
+        now = int(time.time())
+
+        state = self._load_failure_state()
+        cf = state.get("consecutive_failures", {})
+        lnt = state.get("last_notify_ts", {})
+        last_global = state.get("last_global_notify_ts", 0)
+        pending = list(state.get("pending_notifications", []))
+
+        # 先发送积压的延迟通知(仅在非免打扰时段且全局冷却到期)
+        if not self._is_in_dnd(settings) and now - last_global >= global_secs:
+            await self._send_pending_notifications(settings)
+            # 重新加载
+            state = self._load_failure_state()
+            lnt = state.get("last_notify_ts", {})
+            last_global = state.get("last_global_notify_ts", 0)
+            pending = []
+
+        notified = False
+        any_sent = False  # 本轮是否已成功发送过通知(用于全局冷却)
+        for r in results:
+            if r["ok"]:
+                continue
+            pid = r["id"]
+            count = cf.get(pid, 0)
+            if count < threshold:
+                continue
+            # 单模型冷却检查
+            if now - lnt.get(pid, 0) < per_provider_secs:
+                continue
+            # 检查是否已在 pending 中:是则更新 count/error,否则新增
+            existing = next((p for p in pending if p["provider_id"] == pid), None)
+            if existing is not None:
+                existing["consecutive_count"] = count
+                existing["error"] = r.get("error")
+                notified = True
+                continue
+
+            if self._is_in_dnd(settings):
+                # 免打扰时段:延迟推送
+                pending.append({
+                    "provider_id": pid,
+                    "consecutive_count": count,
+                    "error": r.get("error"),
+                })
+                logger.info(f"[{PLUGIN_NAME}] 提供器 {pid} 处于免打扰时段,通知已延迟")
+                notified = True
+            elif any_sent and now - last_global < global_secs:
+                # 全局冷却期内(本轮已发过通知):排队延迟
+                pending.append({
+                    "provider_id": pid,
+                    "consecutive_count": count,
+                    "error": r.get("error"),
+                })
+                logger.info(f"[{PLUGIN_NAME}] 提供器 {pid} 处于全局冷却期,通知已排队")
+                notified = True
+            else:
+                logger.info(f"[{PLUGIN_NAME}] 准备发送通知: {pid} 连续失败 {count} 次")
+                await self._send_admin_notification(pid, count, r.get("error"))
+                lnt[pid] = now
+                any_sent = True
+                notified = True
+
+        if notified:
+            state["last_notify_ts"] = lnt
+            if any_sent:
+                state["last_global_notify_ts"] = now
+            state["pending_notifications"] = pending
+            await self._save_failure_state(state)
+
     # ---------------------------------------------------------------- #
     # 持续检测:状态聚合
     # ---------------------------------------------------------------- #
@@ -547,10 +960,39 @@ class ModelStatusPlugin(Star):
         else:
             global_status = "unknown"
 
+        # 连续失败通知状态
+        failure_state = self._load_failure_state()
+        cf = failure_state.get("consecutive_failures", {})
+        lnt = failure_state.get("last_notify_ts", {})
+        threshold = max(1, int(settings.get("failure_notify_threshold", 1)))
+        failure_notify = {
+            "enabled": bool(settings.get("failure_notify_enabled", False)),
+            "settings": {
+                "threshold": threshold,
+                "cooldown_minutes": int(settings.get("failure_notify_cooldown_minutes", 360)),
+                "global_cooldown_minutes": int(settings.get("failure_notify_global_cooldown_minutes", 30)),
+                "dnd_enabled": bool(settings.get("failure_notify_dnd_enabled", False)),
+                "dnd_start_hour": int(settings.get("failure_notify_dnd_start_hour", 22)),
+                "dnd_start_minute": int(settings.get("failure_notify_dnd_start_minute", 0)),
+                "dnd_end_hour": int(settings.get("failure_notify_dnd_end_hour", 8)),
+                "dnd_end_minute": int(settings.get("failure_notify_dnd_end_minute", 0)),
+            },
+            "pending": failure_state.get("pending_notifications", []),
+            "failures": {
+                pid: {
+                    "consecutive_failures": count,
+                    "last_notify_ts": lnt.get(pid),
+                    "is_breached": count >= threshold,
+                }
+                for pid, count in cf.items()
+            },
+        }
+
         return {
             "settings": settings,
             "global_status": global_status,
             "providers": providers,
+            "failure_notify": failure_notify,
         }
 
     # ---------------------------------------------------------------- #
@@ -582,6 +1024,7 @@ class ModelStatusPlugin(Star):
                     try:
                         results = await self._run_continuous_check()
                         await self._append_history(results)
+                        await self._check_and_notify(results)
                         fail_cnt = sum(1 for r in results if not r["ok"])
                         logger.info(
                             f"[{PLUGIN_NAME}] 持续检测完成:"
@@ -627,6 +1070,49 @@ class ModelStatusPlugin(Star):
                 )
             except (TypeError, ValueError):
                 pass
+        if "failure_notify_enabled" in payload:
+            merged["failure_notify_enabled"] = bool(payload["failure_notify_enabled"])
+        if "failure_notify_threshold" in payload:
+            try:
+                merged["failure_notify_threshold"] = max(1, int(payload["failure_notify_threshold"]))
+            except (TypeError, ValueError):
+                pass
+        if "failure_notify_cooldown_minutes" in payload:
+            try:
+                merged["failure_notify_cooldown_minutes"] = max(1, int(payload["failure_notify_cooldown_minutes"]))
+            except (TypeError, ValueError):
+                pass
+        if "failure_notify_global_cooldown_minutes" in payload:
+            try:
+                merged["failure_notify_global_cooldown_minutes"] = max(1, int(payload["failure_notify_global_cooldown_minutes"]))
+            except (TypeError, ValueError):
+                pass
+        if "failure_notify_dnd_enabled" in payload:
+            merged["failure_notify_dnd_enabled"] = bool(payload["failure_notify_dnd_enabled"])
+        if "failure_notify_dnd_start_hour" in payload:
+            try:
+                merged["failure_notify_dnd_start_hour"] = max(0, min(23, int(payload["failure_notify_dnd_start_hour"])))
+            except (TypeError, ValueError):
+                pass
+        if "failure_notify_dnd_end_hour" in payload:
+            try:
+                merged["failure_notify_dnd_end_hour"] = max(0, min(23, int(payload["failure_notify_dnd_end_hour"])))
+            except (TypeError, ValueError):
+                pass
+        if "failure_notify_dnd_start_minute" in payload:
+            try:
+                merged["failure_notify_dnd_start_minute"] = max(0, min(59, int(payload["failure_notify_dnd_start_minute"])))
+            except (TypeError, ValueError):
+                pass
+        if "failure_notify_dnd_end_minute" in payload:
+            try:
+                merged["failure_notify_dnd_end_minute"] = max(0, min(59, int(payload["failure_notify_dnd_end_minute"])))
+            except (TypeError, ValueError):
+                pass
+        if "render_mode" in payload:
+            mode = str(payload["render_mode"]).strip().lower()
+            if mode in ("pillow", "playwright", "text"):
+                merged["render_mode"] = mode
         saved = await self._save_settings(merged)
         return json_response({"settings": saved})
 
@@ -679,6 +1165,7 @@ class ModelStatusPlugin(Star):
                     yield f"data: {payload}\n\n"
                 try:
                     await self._append_history(results)
+                    await self._check_and_notify(results)
                 except Exception as exc:
                     logger.error(f"[{PLUGIN_NAME}] 写入检测历史失败: {exc}")
                 done_payload = json.dumps(
@@ -699,6 +1186,498 @@ class ModelStatusPlugin(Star):
                         t.cancel()
 
         return stream_response(events())
+
+    async def api_failure_status(self):
+        """GET failure_status:获取连续失败状态与通知设置。"""
+        failure_state = self._load_failure_state()
+        settings = self._load_settings()
+        threshold = max(1, int(settings.get("failure_notify_threshold", 1)))
+        cf = failure_state.get("consecutive_failures", {})
+        lnt = failure_state.get("last_notify_ts", {})
+
+        failures = {}
+        for pid, count in cf.items():
+            failures[pid] = {
+                "consecutive_failures": count,
+                "last_notify_ts": lnt.get(pid),
+                "is_breached": count >= threshold,
+            }
+
+        return json_response(
+            {
+                "settings": {
+                    "failure_notify_threshold": threshold,
+                    "failure_notify_cooldown_minutes": int(
+                        settings.get("failure_notify_cooldown_minutes", 360)
+                    ),
+                    "failure_notify_global_cooldown_minutes": int(
+                        settings.get("failure_notify_global_cooldown_minutes", 30)
+                    ),
+                },
+                "failures": failures,
+            }
+        )
+
+    async def api_failure_reset(self):
+        """POST failure_reset:重置指定提供器的连续失败计数。
+
+        请求体: {"provider_id": str}
+        """
+        payload = await request.json(default={})
+        provider_id = payload.get("provider_id")
+        if not provider_id:
+            return error_response("缺少 provider_id 参数", status_code=400)
+
+        state = self._load_failure_state()
+        cf = state.get("consecutive_failures", {})
+        if provider_id not in cf:
+            return error_response(
+                f"未找到提供器 {provider_id} 的失败记录", status_code=404
+            )
+
+        cf[provider_id] = 0
+        state["consecutive_failures"] = cf
+        await self._save_failure_state(state)
+        logger.info(f"[{PLUGIN_NAME}] 已重置提供器 {provider_id} 的连续失败计数")
+        return json_response({"ok": True, "provider_id": provider_id})
+
+    async def api_notify_config(self):
+        """GET notify_config:获取通知目标配置(来自 _conf_schema.json)。"""
+        cfg = self.plugin_config or {}
+        targets = []
+        custom_targets = cfg.get("notify_targets", [])
+        if isinstance(custom_targets, list):
+            for t in custom_targets:
+                if isinstance(t, dict):
+                    targets.append({
+                        "platform": t.get("platform", ""),
+                        "message_type": t.get("message_type", ""),
+                        "session_id": t.get("session_id", ""),
+                    })
+        return json_response({
+            "notify_admins": cfg.get("notify_admins", True),
+            "notify_targets": targets,
+        })
+
+    async def api_notify_config_update(self):
+        """POST notify_config:更新通知配置(来自 _conf_schema.json)。"""
+        if self.plugin_config is None:
+            return error_response("插件配置不可用", status_code=500)
+        payload = await request.json(default={})
+        if "notify_admins" in payload:
+            self.plugin_config["notify_admins"] = bool(payload["notify_admins"])
+            self.plugin_config.save_config()
+        return json_response({"ok": True})
+
+    # ---------------------------------------------------------------- #
+    # 聊天命令: /模型状态
+    # ---------------------------------------------------------------- #
+
+    # fmt: off
+    # HTML 模板(html_render 回退用，需 Playwright)
+    STATUS_TMPL = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=680">
+<style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#1a1a2e;color:#e5e7eb;padding:28px 32px;width:680px}.header{margin-bottom:20px}.header h1{font-size:26px;font-weight:700}.header .time{font-size:12px;color:#6b7280;margin-top:6px}.summary{display:flex;gap:16px;margin-bottom:22px;padding:14px 20px;border-radius:12px;background:#1e2430;border:1px solid #2d323a}.sum-ok{color:#4ade80;font-weight:600;font-size:14px}.sum-fail{color:#f87171;font-weight:600;font-size:14px}.sum-total{color:#9ca3af;font-size:14px}table{width:100%;border-collapse:collapse}th{text-align:left;padding:10px 14px;font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;border-bottom:2px solid #2d323a}td{padding:12px 14px;font-size:13px;border-bottom:1px solid #1e2430}.st-ok{color:#4ade80;font-weight:600}.st-fail{color:#f87171;font-weight:600}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;vertical-align:middle}.dot-ok{background:#4ade80}.dot-fail{background:#f87171}.model-id{color:#9ca3af;font-size:12px;margin-left:6px}.error-cell{color:#f87171;font-size:11px;max-width:200px;word-break:break-all}.footer{margin-top:18px;font-size:11px;color:#4a4a6a;text-align:center}</style></head>
+<body><div class="header"><h1>模型连通性检测</h1><div class="time">{{ timestamp }}</div></div>
+<div class="summary"><span class="sum-total">共 {{ total }} 个提供器</span><span class="sum-ok">正常 {{ ok_count }}</span>{% if fail_count > 0 %}<span class="sum-fail">失败 {{ fail_count }}</span>{% endif %}</div>
+<table><thead><tr><th style="width:28%">提供器</th><th style="width:18%">能力类型</th><th style="width:24%">模型</th><th style="width:30%">状态</th></tr></thead>
+<tbody>{% for p in providers %}<tr><td><span class="dot {% if p.ok %}dot-ok{% else %}dot-fail{% endif %}"></span>{{ p.type }}{% if p.id %}<span class="model-id">{{ p.id }}</span>{% endif %}</td><td>{{ p.label or '-' }}</td><td>{{ p.model or '-' }}</td><td>{% if p.ok %}<span class="st-ok">正常</span><span style="color:#9ca3af;margin-left:8px">({{ p.elapsed_ms }}ms)</span>{% else %}<span class="st-fail">失败</span>{% if p.error %}<div class="error-cell">{{ p.error[:120] }}</div>{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table>
+<div class="footer">AstrBot 模型状态检测 · {{ timestamp }}</div></body></html>"""
+    # fmt: on
+
+    # ---- Pillow 轻量渲染 ----
+
+    # 每行最小高度
+    _ROW_H_NORMAL = 46
+    # 有错误时额外高度（显示在状态列第二行）
+    _ROW_H_ERR_EXTRA = 22
+
+    @staticmethod
+    def _get_cjk_font(size: int):
+        """获取 CJK 字体。优先使用插件自带的 cjk_font.ttf（smSans，SIL OFL，~2MB）。"""
+        import os as _os
+        from PIL import ImageFont
+
+        # 插件自带字体
+        bundled = Path(__file__).parent / "cjk_font.ttf"
+        if _os.path.isfile(str(bundled)):
+            return ImageFont.truetype(str(bundled), size, index=0)
+
+        # 系统字体兜底
+        import platform
+        candidates = []
+        sysname = platform.system()
+        if sysname == "Windows":
+            try:
+                fd = _os.environ.get("WINDIR", "C:/Windows") + "/Fonts"
+                for fname in _os.listdir(fd):
+                    low = fname.lower()
+                    if not (low.endswith(".ttc") or low.endswith(".ttf")):
+                        continue
+                    if any(k in low for k in ["msyh", "simhei", "simsun"]):
+                        candidates.append(_os.path.join(fd, fname))
+            except OSError:
+                pass
+        elif sysname == "Darwin":
+            for fd in ["/System/Library/Fonts", "/Library/Fonts"]:
+                try:
+                    for fname in _os.listdir(fd):
+                        low = fname.lower()
+                        if low.endswith((".ttc", ".ttf", ".otf")) and any(
+                            k in low for k in ["pingfang", "stheiti"]
+                        ):
+                            candidates.append(_os.path.join(fd, fname))
+                except OSError:
+                    continue
+        else:
+            for fd in ["/usr/share/fonts"]:
+                try:
+                    for fname in _os.listdir(fd):
+                        low = fname.lower()
+                        if low.endswith((".ttc", ".ttf", ".otf")) and any(
+                            k in low for k in ["wqy", "noto", "droid", "cjk"]
+                        ):
+                            candidates.append(_os.path.join(fd, fname))
+                except OSError:
+                    continue
+
+        for path in candidates:
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+
+        logger.warning(f"[{PLUGIN_NAME}] 缺少 cjk_font.ttf 且无系统字体，中文可能为方块")
+        return ImageFont.load_default()
+
+    @staticmethod
+    def _extract_error_hint(error: str) -> tuple[str, str]:
+        """从错误信息中提取简短代码和摘要。
+
+        返回 (code, detail)，例如:
+            "401 Unauthorized..." → ("401", "Unauthorized")
+            "Connection refused (Errno 111)" → ("REFUSED", "Connection refused")
+            "检测超时(超过 45 秒)" → ("TIMEOUT", "超时(45s)")
+        """
+        import re
+
+        error_lower = error.lower().strip()
+
+        # 1) HTTP 状态码
+        m = re.search(r'\b(4\d{2}|5\d{2})\b', error)
+        if m:
+            code = m.group(1)
+            # 尝试提取状态码后面的短语
+            rest = error[m.end():].strip()
+            phrase = re.match(r'[\w\s]+', rest)
+            detail = phrase.group(0).strip()[:20] if phrase else code
+            return (code, detail)
+
+        # 2) 超时
+        if any(kw in error for kw in ["超时", "timeout", "timed out"]):
+            return ("TIMEOUT", "超时" if "超时" in error else "timeout")
+
+        # 3) 连接被拒 / 重置
+        if any(kw in error_lower for kw in ["refused", "拒绝", "reset by peer", "connection reset"]):
+            return ("REFUSED", "Connection refused")
+
+        # 4) 认证 / 鉴权
+        if any(kw in error_lower for kw in ["unauthorized", "forbidden", "未授权", "鉴权失败", "invalid api key", "auth"]):
+            return ("AUTH", "Authentication failed")
+
+        # 5) 速率限制
+        if any(kw in error_lower for kw in ["rate limit", "too many requests", "限流"]):
+            return ("LIMIT", "Rate limited")
+
+        # 6) 配额
+        if any(kw in error_lower for kw in ["quota", "exceeded", "余额不足", "insufficient"]):
+            return ("QUOTA", "Quota exceeded")
+
+        # 7) DNS / 解析 / 连接失败
+        if any(kw in error_lower for kw in ["resolve", "dns", "name or service not known", "无法解析", "host"]):
+            return ("DNS", "DNS resolve failed")
+
+        # 8) SSL / 证书
+        if any(kw in error_lower for kw in ["ssl", "certificate", "tls", "证书"]):
+            return ("SSL", "SSL error")
+
+        # 9) 500 类服务端错误
+        if any(kw in error_lower for kw in ["internal server error", "bad gateway", "service unavailable", "内部错误"]):
+            return ("500", "Server error")
+
+        # 10) 通用连接错误
+        if any(kw in error_lower for kw in ["connection", "connect", "econn", "network", "网络", "无法连接"]):
+            return ("CONNECT", "Connection failed")
+
+        # Fallback: 取前 8 个字符
+        detail = error[:30].replace('\n', ' ').strip()
+        code = "ERR" if len(detail) > 3 else detail.upper()
+        return (code, detail)
+
+    @staticmethod
+    def _render_status_image(
+        results: list,
+        ok_count: int,
+        fail_count: int,
+        timestamp: str,
+    ) -> bytes:
+        """用 Pillow 绘制一张深色主题的模型状态卡片 PNG，返回 bytes。
+
+        失败行会自动扩高并在状态列显示错误码和第二行摘要。
+        """
+        from PIL import Image, ImageDraw
+
+        HEADER_H = 92
+        SUMMARY_H = 44
+        TH_H = 32
+        PAD_X = 28
+        PAD_Y = 24
+        W = 700
+
+        # 预计算每行的实际高度
+        row_heights = []
+        for r in results:
+            has_err = not r.get("ok", False) and bool(r.get("error"))
+            row_heights.append(
+                ModelStatusPlugin._ROW_H_NORMAL + ModelStatusPlugin._ROW_H_ERR_EXTRA
+                if has_err
+                else ModelStatusPlugin._ROW_H_NORMAL
+            )
+
+        n = len(results)
+        total_row_h = sum(row_heights)
+        H = PAD_Y + HEADER_H + SUMMARY_H + TH_H + total_row_h + PAD_Y
+
+        # 颜色
+        BG       = (26, 26, 46)
+        CARD_BG  = (30, 36, 48)
+        BORDER   = (45, 50, 58)
+        TEXT     = (229, 231, 235)
+        MUTED    = (107, 114, 128)
+        GREEN    = (74, 222, 128)
+        RED      = (248, 113, 113)
+        GREEN_BG = (74, 222, 128, 36)
+        RED_BG   = (248, 113, 113, 36)
+        ROW_ALT  = (35, 40, 52)
+
+        img = Image.new("RGBA", (W, H), BG)
+        draw = ImageDraw.Draw(img)
+
+        font_title = ModelStatusPlugin._get_cjk_font(22)
+        font_body  = ModelStatusPlugin._get_cjk_font(13)
+        font_small = ModelStatusPlugin._get_cjk_font(11)
+
+        y = PAD_Y
+
+        # ---- 标题 ----
+        draw.text((PAD_X, y), "模型连通性检测", fill=TEXT, font=font_title)
+        y += 28
+        draw.text((PAD_X, y), timestamp, fill=MUTED, font=font_small)
+        y += 20
+
+        # ---- 汇总条 ----
+        summary_rect = (PAD_X, y, W - PAD_X, y + SUMMARY_H)
+        draw.rounded_rectangle(summary_rect, radius=10, fill=CARD_BG, outline=BORDER, width=1)
+
+        sx = PAD_X + 16
+        sy = y + (SUMMARY_H - 18) // 2
+        draw.text((sx, sy), f"共 {n} 个提供器", fill=MUTED, font=font_body)
+        sx += draw.textbbox((0, 0), f"共 {n} 个提供器", font=font_body)[2] + 20
+        draw.text((sx, sy), f"正常 {ok_count}", fill=GREEN, font=font_body)
+        if fail_count > 0:
+            sx += draw.textbbox((0, 0), f"正常 {ok_count}", font=font_body)[2] + 20
+            draw.text((sx, sy), f"失败 {fail_count}", fill=RED, font=font_body)
+
+        y += SUMMARY_H + 8
+
+        # ---- 表头 ----
+        th_y = y + (TH_H - 16) // 2
+        draw.text((PAD_X, th_y), "提供器", fill=MUTED, font=font_small)
+        draw.text((178, th_y), "能力类型", fill=MUTED, font=font_small)
+        draw.text((280, th_y), "模型", fill=MUTED, font=font_small)
+        draw.text((422, th_y), "状态", fill=MUTED, font=font_small)
+        y += TH_H
+        draw.line((PAD_X, y, W - PAD_X, y), fill=BORDER, width=1)
+
+        # ---- 数据行 ----
+        col_x = [PAD_X, 178, 280, 422]
+        row_y_base = y
+        for i, r in enumerate(results):
+            row_h = row_heights[i]
+            row_y = row_y_base + sum(row_heights[:i])
+
+            # 交替行背景
+            if i % 2 == 1:
+                draw.rectangle((0, row_y, W, row_y + row_h), fill=ROW_ALT)
+
+            is_ok = r.get("ok", False)
+            dot_color = GREEN if is_ok else RED
+            text_y = row_y + (ModelStatusPlugin._ROW_H_NORMAL - 18) // 2
+
+            # 彩色圆点
+            dot_r = 4
+            draw.ellipse(
+                (col_x[0], text_y + 6, col_x[0] + dot_r * 2, text_y + 6 + dot_r * 2),
+                fill=dot_color,
+            )
+            # 提供器名称
+            prov_name = r.get("type", "?")[:18]
+            draw.text((col_x[0] + 14, text_y), prov_name, fill=TEXT, font=font_body)
+
+            # 能力类型
+            label = (r.get("label") or "-")[:8]
+            draw.text((col_x[1], text_y), label, fill=MUTED, font=font_body)
+
+            # 模型
+            model = (r.get("model") or "-")[:20]
+            draw.text((col_x[2], text_y), model, fill=MUTED, font=font_small)
+
+            # 状态
+            status_x = col_x[3]
+            if is_ok:
+                pill_text = "正常"
+                pill_w = draw.textbbox((0, 0), pill_text, font=font_small)[2] + 16
+                pill_h = 20
+                pill_rect = (status_x, text_y - 1, status_x + pill_w, text_y + pill_h - 1)
+                draw.rounded_rectangle(pill_rect, radius=10, fill=GREEN_BG)
+                draw.text((status_x + 8, text_y), pill_text, fill=GREEN, font=font_small)
+                latency = f"{r.get('elapsed_ms', '?')}ms"
+                lx = status_x + pill_w + 8
+                draw.text((lx, text_y), latency, fill=MUTED, font=font_small)
+            else:
+                # 提取错误码
+                err_raw = r.get("error") or ""
+                err_code, err_detail = ModelStatusPlugin._extract_error_hint(err_raw)
+
+                # 第一行：失败 pill + 错误码（正常行放延迟的位置）
+                pill_text = "失败"
+                pill_w = draw.textbbox((0, 0), pill_text, font=font_small)[2] + 16
+                pill_h = 20
+                pill_rect = (status_x, text_y - 1, status_x + pill_w, text_y + pill_h - 1)
+                draw.rounded_rectangle(pill_rect, radius=10, fill=RED_BG)
+                draw.text((status_x + 8, text_y), pill_text, fill=RED, font=font_small)
+                # 错误码放在 pill 右侧（等同于正常行的延迟位置）
+                code_x = status_x + pill_w + 8
+                draw.text((code_x, text_y), err_code, fill=RED, font=font_small)
+
+                # 第二行：完整错误信息，从"能力类型"列(col_x[1])起横跨至右边界
+                full_error = err_raw.replace("\n", " ").strip()
+                err_x = col_x[1]
+                max_w = W - PAD_X - err_x
+
+                detail_text = full_error
+                while (
+                    draw.textbbox((0, 0), detail_text, font=font_body)[2] > max_w
+                    and len(detail_text) > 3
+                ):
+                    detail_text = detail_text[:-1]
+                if len(detail_text) < len(full_error):
+                    detail_text = detail_text[:-1] + "\u2026"
+
+                detail_y = text_y + pill_h + 4
+                strip_h = 20
+                draw.rounded_rectangle(
+                    (err_x - 4, detail_y - 1, W - PAD_X + 4, detail_y + strip_h - 1),
+                    radius=5,
+                    fill=RED_BG,
+                )
+                draw.text((err_x, detail_y + 1), detail_text, fill=RED, font=font_body)
+
+            # 行底部分隔线
+            draw.line((PAD_X, row_y + row_h - 1, W - PAD_X, row_y + row_h - 1), fill=BORDER, width=1)
+
+        # ---- 页脚 ----
+        footer_y = H - PAD_Y + 4
+        draw.text((W // 2 - 80, footer_y), "AstrBot Plugin · Model Status", fill=(74, 74, 106), font=font_small)
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    @filter.command("模型状态", alias={"modelstatus", "ms"})
+    async def cmd_model_status(self, event: AstrMessageEvent):
+        """检测所有模型提供器的可用性并以图片形式返回状态报告。"""
+        logger.info(f"[{PLUGIN_NAME}] 收到 /模型状态 命令")
+
+        event.should_call_llm(False)
+
+        yield event.plain_result("正在检测所有模型提供器，请稍候...")
+
+        try:
+            results = await self._run_continuous_check()
+        except Exception as exc:
+            logger.error(f"[{PLUGIN_NAME}] 命令检测失败: {exc}")
+            yield event.plain_result(f"检测失败: {exc}")
+            event.stop_event()
+            return
+
+        if not results:
+            yield event.plain_result("当前没有已加载的模型提供器。")
+            event.stop_event()
+            return
+
+        ok_count = sum(1 for r in results if r["ok"])
+        fail_count = len(results) - ok_count
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        logger.info(
+            f"[{PLUGIN_NAME}] 检测完成: {len(results)} 个提供器,"
+            f" {ok_count} 正常, {fail_count} 失败"
+        )
+
+        # ---- 根据 render_mode 设置选择渲染方式 ----
+        settings = self._load_settings()
+        render_mode = settings.get("render_mode", "pillow")
+        image_sent = False
+
+        if render_mode == "pillow":
+            try:
+                png_bytes = self._render_status_image(
+                    results, ok_count, fail_count, now_str,
+                )
+                b64 = base64.b64encode(png_bytes).decode()
+                yield event.make_result().message("").base64_image(b64)
+                image_sent = True
+            except Exception as exc:
+                logger.warning(f"[{PLUGIN_NAME}] Pillow 渲染失败: {exc}")
+
+        if not image_sent and render_mode in ("playwright", "pillow"):
+            try:
+                render_params = {
+                    "timestamp": now_str,
+                    "total": len(results),
+                    "ok_count": ok_count,
+                    "fail_count": fail_count,
+                    "providers": results,
+                }
+                image_path = await self.html_render(
+                    self.STATUS_TMPL, render_params
+                )
+                yield event.image_result(image_path)
+                image_sent = True
+            except Exception as exc:
+                logger.warning(f"[{PLUGIN_NAME}] html_render 失败: {exc}")
+
+        if not image_sent:
+            lines = [
+                f"模型连通性检测 · {now_str}",
+                f"共 {len(results)} 个 → 正常 {ok_count}"
+                + (f" | 失败 {fail_count}" if fail_count else ""),
+                "",
+            ]
+            for r in results:
+                status = "OK" if r["ok"] else "FAIL"
+                line = (
+                    f"[{status}] [{r.get('label', '?')}] {r.get('type', '?')}"
+                    f" · {r.get('model') or '-'}"
+                    f" · {r.get('elapsed_ms', '?')}ms"
+                )
+                if not r["ok"] and r.get("error"):
+                    line += f"\n    {r['error'][:200]}"
+                lines.append(line)
+            yield event.plain_result("\n".join(lines))
+
+        event.stop_event()
 
     # ---------------------------------------------------------------- #
     # 生命周期
