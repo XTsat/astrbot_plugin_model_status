@@ -36,7 +36,7 @@ AstrBot 插件：在 AstrBot WebUI 中检测所有已配置模型提供器的可
 
 将本插件目录放入 AstrBot 的 `data/plugins/` 下，或在 WebUI 插件市场/安装页中通过仓库地址安装，然后在插件列表中启用即可。
 
-要求 AstrBot `>= 4.5.7`（需要插件 Pages 与 Web API 机制）。
+要求 AstrBot `>= 4.24.2`（需要插件 Pages 与 Web API 机制，插件 Pages 功能于 v4.24.2 引入）。
 
 ### 插件配置
 
