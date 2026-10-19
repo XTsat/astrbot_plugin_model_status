@@ -1,5 +1,7 @@
 # CHANGELOG
 
+## [Unreleased]
+
 ## v1.1.0 (2026-08-10)
 
 ### 功能

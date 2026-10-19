@@ -73,7 +73,7 @@ PROVIDER_TYPE_LABELS = {
     PLUGIN_NAME,
     "XTsat",
     "在 WebUI 中检测 AstrBot 配置的所有模型提供器的可用性",
-    "1.0.0",
+    "1.2.0",
 )
 class ModelStatusPlugin(Star):
     def __init__(self, context: Context, config: dict | None = None):
