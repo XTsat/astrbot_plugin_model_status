@@ -56,9 +56,6 @@ DEFAULT_SETTINGS = {
     "failure_notify_dnd_end_minute": 0,  # 免打扰结束时间(分钟,0-59)
 }
 
-# 状态页时间线的小时桶数量(最近 7 天 × 24 小时)
-HISTORY_BUCKET_HOURS = 7 * 24
-
 # 提供器能力类型的中文展示名
 PROVIDER_TYPE_LABELS = {
     ProviderType.CHAT_COMPLETION.value: "聊天对话",
@@ -114,6 +111,12 @@ class ModelStatusPlugin(Star):
             self.api_check_now,
             ["GET"],
             "立即执行一轮持续检测并记录历史 (SSE)",
+        )
+        context.register_web_api(
+            f"/{PLUGIN_NAME}/continuous/history",
+            self.api_continuous_history,
+            ["GET"],
+            "获取指定提供器的详细历史记录",
         )
         context.register_web_api(
             f"/{PLUGIN_NAME}/disable",
@@ -883,8 +886,58 @@ class ModelStatusPlugin(Star):
     # 持续检测:状态聚合
     # ---------------------------------------------------------------- #
 
+    def _build_timeline(self, week_recs: list[dict], days: int = 7, bucket_hours: int = 4) -> list[dict]:
+        """从周记录生成紧凑时间线。
+
+        将 days 天按 bucket_hours 间隔分桶（默认 4 小时 = 42 桶），
+        每桶返回 status/ok/fail/total/avg_elapsed_ms，以及该桶的时间区间
+        ts/end_ts（前端点击色块时按此区间取逐条记录，避免硬编码桶长）。
+        """
+        now = int(time.time())
+        start = now - days * 86400
+        bucket_seconds = bucket_hours * 3600
+        total_buckets = days * 24 // bucket_hours  # 42
+
+        # 按桶分组记录
+        buckets: dict[int, list[dict]] = {}
+        for rec in week_recs:
+            if rec["ts"] < start or rec["ts"] > now:
+                continue
+            idx = (rec["ts"] - start) // bucket_seconds
+            if 0 <= idx < total_buckets:
+                buckets.setdefault(idx, []).append(rec)
+
+        result: list[dict] = []
+        for i in range(total_buckets):
+            bucket_start = start + i * bucket_seconds
+            recs = buckets.get(i, [])
+            total = len(recs)
+            if total == 0:
+                result.append({
+                    "status": "none", "ts": bucket_start,
+                    "end_ts": bucket_start + bucket_seconds,
+                    "ok": 0, "fail": 0, "total": 0,
+                    "avg_elapsed_ms": None, "error": None,
+                })
+                continue
+            ok = sum(1 for r in recs if r["ok"])
+            fail = total - ok
+            elapsed_vals = [r["elapsed_ms"] for r in recs if r.get("elapsed_ms") is not None]
+            avg_elapsed = round(sum(elapsed_vals) / len(elapsed_vals)) if elapsed_vals else None
+            # 取最近一条失败的错误信息
+            errors = [r.get("error") for r in recs if not r["ok"] and r.get("error")]
+            status = "fail" if fail > 0 else "ok"
+            result.append({
+                "status": status, "ts": bucket_start,
+                "end_ts": bucket_start + bucket_seconds,
+                "ok": ok, "fail": fail, "total": total,
+                "avg_elapsed_ms": avg_elapsed,
+                "error": errors[-1] if errors else None,
+            })
+        return result
+
     def _build_continuous_status(self) -> dict:
-        """汇总持续检测状态:设置 + 全局状态 + 各提供器的当前状态/可用率/7×24h 时间线。"""
+        """汇总持续检测状态:设置 + 全局状态 + 各提供器的当前状态/可用率/7 天时间线。"""
         settings = self._load_settings()
         records = self._load_history()
         using_ids = self._using_provider_ids()
@@ -905,23 +958,18 @@ class ModelStatusPlugin(Star):
 
             week_recs = [r for r in recs if r["ts"] >= now - week_secs]
 
-            # 7×24h 小时桶聚合
-            hourly = [
-                {"ts": now - week_secs + i * 3600, "count": 0, "fail": 0}
-                for i in range(HISTORY_BUCKET_HOURS)
-            ]
-            for r in week_recs:
-                idx = (r["ts"] - (now - week_secs)) // 3600
-                if 0 <= idx < HISTORY_BUCKET_HOURS:
-                    hourly[idx]["count"] += 1
-                    if not r["ok"]:
-                        hourly[idx]["fail"] += 1
+            # 紧凑时间线（4 小时桶，42 段）
+            timeline = self._build_timeline(week_recs, days=7, bucket_hours=4)
 
             def _uptime(recs_subset) -> float | None:
                 if not recs_subset:
                     return None
                 ok_cnt = sum(1 for r in recs_subset if r["ok"])
                 return round(ok_cnt / len(recs_subset) * 100, 2)
+
+            # 7 天平均延迟（仅成功检测）
+            ok_elapsed = [r["elapsed_ms"] for r in week_recs if r["ok"] and r.get("elapsed_ms") is not None]
+            avg_elapsed = round(sum(ok_elapsed) / len(ok_elapsed)) if ok_elapsed else None
 
             providers.append(
                 {
@@ -939,26 +987,23 @@ class ModelStatusPlugin(Star):
                     "uptime_7d": _uptime(week_recs),
                     "checks_24h": sum(1 for r in recs if r["ts"] >= now - day_secs),
                     "checks_7d": len(week_recs),
-                    "hourly": hourly,
-                    "recent_records": [
-                        {
-                            "ts": r["ts"],
-                            "ok": r["ok"],
-                            "elapsed_ms": r.get("elapsed_ms"),
-                            "error": r.get("error"),
-                        }
-                        for r in recs[-50:]
-                    ],
+                    "avg_elapsed_ms": avg_elapsed,
+                    "timeline": timeline,
                 }
             )
 
-        last_statuses = [p["last_status"] for p in providers]
-        if any(s == "fail" for s in last_statuses):
-            global_status = "fail"
-        elif any(s == "ok" for s in last_statuses):
+        # 全局状态：基于每个提供器 7 天内最后一条检测记录
+        global_status = "unknown"
+        week_7d_last: dict[str, dict] = {}
+        for rec in records:
+            if rec["ts"] >= now - week_secs:
+                week_7d_last[rec["provider_id"]] = rec
+        if week_7d_last:
             global_status = "ok"
-        else:
-            global_status = "unknown"
+            for last in week_7d_last.values():
+                if not last["ok"]:
+                    global_status = "fail"
+                    break
 
         # 连续失败通知状态
         failure_state = self._load_failure_state()
@@ -1186,6 +1231,65 @@ class ModelStatusPlugin(Star):
                         t.cancel()
 
         return stream_response(events())
+
+    async def api_continuous_history(self):
+        """GET continuous/history:获取指定提供器的详细历史记录。
+
+        查询参数:
+            provider_id: 提供器 ID（必填）
+            hours: 时间范围（小时，默认 168 = 7 天；传了 start_ts/end_ts 时忽略）
+            start_ts / end_ts: 精确时间窗（秒级时间戳，左闭右开），前端按时间线色块区间取数用
+            limit: 最大返回条数（默认 200）
+        """
+        provider_id = request.query.get("provider_id")
+        if not provider_id:
+            return error_response("缺少 provider_id 参数", status_code=400)
+
+        limit = 200
+        try:
+            limit = max(1, int(request.query.get("limit", 200)))
+        except (TypeError, ValueError):
+            pass
+
+        now = int(time.time())
+        hours = 168
+        start = now - hours * 3600
+        end = now + 1  # 右端留 1 秒，保持「包含当前时刻」的旧语义
+
+        start_raw = request.query.get("start_ts")
+        end_raw = request.query.get("end_ts")
+        if start_raw and end_raw:
+            # 按时间窗取数：不受 7 天 + limit 截断影响，早时段也能取全
+            try:
+                start, end = int(start_raw), int(end_raw)
+                if start > end:
+                    start, end = end, start
+            except (TypeError, ValueError):
+                start, end = now - hours * 3600, now + 1
+        else:
+            try:
+                hours = max(1, int(request.query.get("hours", 168)))
+            except (TypeError, ValueError):
+                hours = 168
+            start = now - hours * 3600
+
+        records = self._load_history()
+        filtered = [
+            r for r in records
+            if r["provider_id"] == provider_id and start <= r["ts"] < end
+        ]
+        filtered.sort(key=lambda r: r["ts"], reverse=True)
+        filtered = filtered[:limit]
+
+        return json_response({
+            "provider_id": provider_id,
+            "hours": hours,
+            "start_ts": start,
+            "end_ts": end,
+            "limit": limit,
+            "total": len(filtered),
+            "records": filtered,
+        })
 
     async def api_failure_status(self):
         """GET failure_status:获取连续失败状态与通知设置。"""

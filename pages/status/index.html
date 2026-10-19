@@ -200,7 +200,22 @@
 
       <p class="hint" id="hint-history" hidden></p>
 
+      <div class="search-filter">
+        <input type="search" class="search-input" id="search-input" placeholder="搜索提供器名称、类型或模型..." />
+        <div class="filter-buttons">
+          <button class="filter-btn active" id="filter-all" type="button">全部</button>
+          <button class="filter-btn" id="filter-ok" type="button">正常</button>
+          <button class="filter-btn" id="filter-fail" type="button">失败</button>
+          <button class="filter-btn" id="filter-unknown" type="button">未检测</button>
+        </div>
+        <span class="result-count" id="result-count"></span>
+      </div>
+
       <section class="components" id="components"></section>
+
+      <div class="empty-state" id="empty-state" hidden>
+        <p>没有匹配的检测记录</p>
+      </div>
 
       <footer class="legend">
         <span class="legend-title">延迟:</span>
@@ -210,6 +225,17 @@
         <span class="legend-item legend-fail"></span><span>失败</span>
         <span class="legend-item legend-none"></span><span>无数据</span>
       </footer>
+
+      <!-- 历史记录详情弹窗 -->
+      <div class="history-modal" id="history-modal" hidden>
+        <div class="history-modal-content">
+          <div class="history-modal-header">
+            <span class="history-modal-title" id="history-modal-title">检测记录</span>
+            <button class="history-modal-close" id="history-modal-close" type="button">&times;</button>
+          </div>
+          <div class="history-modal-body" id="history-modal-body"></div>
+        </div>
+      </div>
     </div>
 
     <!-- Tab 切换 -->
