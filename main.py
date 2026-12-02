@@ -1,14 +1,14 @@
 """AstrBot 插件:模型可用性检测 Web 界面
 
-在 AstrBot WebUI 的插件页面中提供:
-- 「模型状态」面板(pages/status/):手动检测所有已加载模型提供器的可用性。
-- 「持续检测」面板(pages/history/):可选定时检测并记录历史状态,
+在 AstrBot WebUI 的插件页面(pages/status/)中提供:
+- 模型连通性(Tab 1):手动检测所有已加载模型提供器的可用性。
+- 持续检测(Tab 2):可选定时检测并记录历史状态,
   以状态页(status page)形式展示可用率与 7×24 小时状态时间线。
 - 连续失败通知:当某个提供器连续失败达到阈值(可配置,默认 3 次)时,
   自动向管理员账号发送通知消息,并支持冷却时间防止重复骚扰。
 
 后端基于插件 Pages 机制注册 Web API,检测数据持久化于
-data/plugins/astrbot_plugin_model_status/ 目录。
+data/plugin_data/astrbot_plugin_model_status/ 目录。
 """
 
 import asyncio
