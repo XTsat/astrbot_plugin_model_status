@@ -19,6 +19,8 @@
 | `cjk_font.ttf` | ✅ | 自带 CJK 字体（Pillow 渲染图片报告，不依赖系统字体） |
 | `pages/status/` | ✅ | WebUI 页面（原生 JS，无框架无构建，两个 Tab 共用一个页面） |
 | `.astrbot-plugin/i18n/` | ✅ | 插件页面标题/描述 i18n（`zh-CN.json` / `en-US.json`） |
+| `agent-docs/` | ✅ | **模板细则页**（随模板复制而来，不是项目文档，本项目原在 `docs/`）；项目自己的额外文档另放 `docs/` |
+| `.gitignore` | 可选 | Git 忽略规则 |
 | `requirements.txt` | ❌ 无 | 依赖全部惰性 import，不声明（见 [`code.md`](code.md) 的「技术栈与依赖」） |
 
 ## 项目结构
