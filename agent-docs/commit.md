@@ -111,5 +111,5 @@
 
 - **测试默认不写**：不主动新建测试文件、不为每次改动补测试、不把测试当提交门槛——只有用户明确要求时才写
 - **禁止为「防止某实现被改回去」写测试**锁死内部细节（函数名、日志字符串、私有结构），那会让正常重构变红
-- 验证方式：`python -m py_compile main.py` 通过；改了 `pages/` 时另跑 `node --check pages/status/app.js`（无 node 则浏览器打开页面自检）；项目已有测试则跑到全绿（不新增）
+- 验证方式：`python -m py_compile main.py` 通过；改了 `views/` 时另跑 `node --check views/status/app.js views/status/history-tab.js`（无 node 则浏览器打开页面自检）；项目已有测试则跑到全绿（不新增）
 - 格式检查：`python -m ruff format .`（仅当项目历史有 ruff 提交）。**本项目无 ruff 历史，不强制**

@@ -13,7 +13,7 @@
 - [ ] README：涉及用户可见变更时已同步，且面向用户书写
 - [ ] 配置：新增配置项已按扁平 `{key: {...}}` 写进 `_conf_schema.json` 并同步代码读写
 - [ ] 持久化：用户数据写在插件数据目录（本项目经 `get_astrbot_plugin_data_path()`），没有写进插件自身目录（更新/重装会覆盖）
-- [ ] 验证：`python -m py_compile main.py` 通过（本项目无测试、无 linter）；改了 `pages/` 时另跑 `node --check pages/status/app.js`（无 node 则浏览器打开页面自检）；项目已有测试则跑到全绿，**本次未新增测试**（除非用户要求）
+- [ ] 验证：`python -m py_compile main.py` 通过（本项目无测试、无 linter）；改了 `views/` 时另跑 `node --check views/status/app.js views/status/history-tab.js`（无 node 则浏览器打开页面自检）；项目已有测试则跑到全绿，**本次未新增测试**（除非用户要求）
 
 ## 提交前（只在 commit 前查一次，不提交就不用过）
 
@@ -26,7 +26,7 @@
 
 ## 按需检查（只在改动涉及该区域时）
 
-- [ ] 改了 `views/`（本项目当前为 `pages/status/`） → 通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底报错、未用 `localStorage`/`target="_blank"`、上传限了大小、显示名已钉住（metadata `views.title` 或 i18n，别回落成目录名）（细则见 [`views.md`](views.md)）
+- [ ] 改了 `views/`（本项目即 `views/status/`） → 通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底报错、未用 `localStorage`/`target="_blank"`、上传限了大小、显示名已钉住（metadata `views.title` 或 i18n，别回落成目录名）（细则见 [`views.md`](views.md)）
 - [ ] 改了 `metadata.yaml` → `category` 是推荐分类 ID、`tags` 全量且一标签一概念、`repo` 合规；用了新版能力已写 `astrbot_version` 下限；README 头部只列重点（细则见 [`metadata.md`](metadata.md)）
 - [ ] 发版 → 只改 `metadata.yaml` 的 `version`（与 CHANGELOG 版本段、tag 一致），并同步 `@register`、README 徽章、i18n
 - [ ] 新建项目 → 未自行创建 `LICENSE`、README 无许可证章节

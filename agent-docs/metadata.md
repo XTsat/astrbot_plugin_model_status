@@ -20,7 +20,7 @@
 | `tags` | 可选 | 搜索与筛选关键词。**全量口径、一个标签一个概念**（「消息转发」拆成「消息」「转发」），不因 README 头部只显示重点而删减 |
 | `category` | 可选 | 市场分类归属，见下节 |
 | `astrbot_version` | 可选 | PEP 440 版本范围（`>=4.16,<5`），不加 `v` 前缀。满足不了时插件被拦在加载前 |
-| `views` | 可选 | 可视化视图声明。页面靠 `views/<name>/` 目录约定就会被发现，但 **WebUI 里的显示名（侧边栏 / 悬停卡片 / 插件详情页标题）只认这里的 `title`**，不写就回落成目录名；目录名不像给人看的名词时声明一条最小形态（`name` 必须等于目录名 + `title`）。其余能力（`target` / `actions` / `version`）按需再补。`views` 自 AstrBot 4.30.0 起被读取 |
+| `views` | 可选 | 可视化视图声明。页面靠 `views/<name>/` 目录约定就会被发现，但 **WebUI 里的显示名（侧边栏 / 悬停卡片 / 插件详情页标题）只认这里的 `title`**，不写就回落成目录名；目录名不像给人看的名词时声明一条最小形态（`name` 必须等于目录名 + `title`）。其余能力（`target` / `actions` / `version`）按需再补。`views` 目录、声明与 i18n `views.<name>.title` 自 AstrBot 4.29.0 起被读取 |
 
 ## category：市场分类
 
@@ -73,9 +73,9 @@
 
 - **`name` 必须与页面目录名一致**（`views/<name>/index.html`），对不上等于没声明。
 - 标题解析顺序：本文件的 `views[].title` → i18n `.astrbot-plugin/i18n/<locale>.json` 的 `views.<name>.title` 覆盖 → 目录名兜底。页面 `index.html` 的 `<title>` 只影响浏览器标签页，管不到侧边栏。
-- **只声明 `title` 不需改 `astrbot_version`**：`views` 自 AstrBot 4.30.0 起被读取，更早版本静默忽略（显示名回落成目录名），页面与功能照常可用；只有 `target`（ChatUI）这类**行为**字段才需要下限。
+- **`views` 的读取门槛是 AstrBot 4.29.0**：目录 `views/<name>/`、`views` 声明与 i18n `views.<name>.title` 从 4.29.0 起生效（4.30.0 起才支持 ChatUI `target` / `actions`）。只要声明了 `title`、页面目录又在 `views/`，`astrbot_version` 下限就必须是 `>=4.29.0`——旧版只认 `pages/`，页面会整页消失而不是「只掉显示名」。
 
-**本项目现状**：页面仍在 `pages/status/`，显示名靠 `.astrbot-plugin/i18n/` 的兼容键 `pages.status.title` / `.description`（`zh-CN.json`、`en-US.json` 各一份）钉住，侧边栏显示「模型状态检测」而不是 `status`。迁到 `views/status/` 时同步改成 `views.status.title`，并在此处补一条最小 `views` 声明（`name: status`）。
+**本项目现状**：页面在 `views/status/`，`metadata.yaml` 已声明 `views: [{name: status, title: 模型状态检测, description: …}]`，多语言标题写 `.astrbot-plugin/i18n/` 的 `views.status.title` / `.description`（`zh-CN.json`、`en-US.json` 各一份），侧边栏显示「模型状态检测」而不是 `status`。改这两个位置时保持 `name` 与目录名一致。
 
 ## 改动后要同步
 

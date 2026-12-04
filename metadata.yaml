@@ -4,7 +4,11 @@ desc: 一键检测所有 AstrBot 使用的模型状态，检测模型连通性�
 version: v1.2.1 # 插件版本号。格式：v1.1.1 或者 v1.1
 author: XTsat # 作者
 repo: https://github.com/XTsat/astrbot_plugin_model_status # 插件的仓库地址
-astrbot_version: ">=4.24.2" # 插件依赖的 AstrBot 版本范围（插件 Pages 机制于 v4.24.2 引入）
+astrbot_version: ">=4.29.0" # 插件依赖的 AstrBot 版本范围（页面目录 views/ 自 v4.29.0 起被读取，更早版本只认 pages/）
+views: # 页面显示名：WebUI 侧边栏 / 悬停卡片 / 插件详情页标题都取这里的 title
+  - name: status # 必须等于 views/ 下的目录名，对不上等于没声明
+    title: 模型状态检测
+    description: 检测全部模型提供器的可用性，含持续检测与 7 天历史时间线
 social_link: https://xtsat.cc.cd/posts/202607031752.html   # （可选）你的个人网站、GitHub 主页等
 tags:                                      # （可选）标签列表，用于插件市场分类和搜索
   - LLM

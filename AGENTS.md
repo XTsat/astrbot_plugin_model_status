@@ -13,12 +13,12 @@
 
 **本项目**：`astrbot_plugin_model_status`（展示名「模型状态检测」），在 AstrBot WebUI 与聊天中检测所有已配置模型提供器的可用性，包含四块能力：
 
-- **WebUI 检测面板**（`pages/status/`）：卡片式展示全部提供器，支持单个/全部并发检测，SSE 流式刷新。
+- **WebUI 检测面板**（`views/status/`）：卡片式展示全部提供器，支持单个/全部并发检测，SSE 流式刷新。
 - **持续检测**：可选定时检测，记录历史，展示 24h/7d 可用率与 7 天状态时间线。
 - **连续失败通知**：连续失败达阈值自动通知管理员/自定义目标，支持冷却、免打扰（DND）、恢复通知。
 - **聊天命令** `/模型状态`（别名 `ms` / `modelstatus`）：以图片（Pillow → `html_render` → 文本降级）返回检测报告。
 
-要求 AstrBot `>= 4.24.2`（插件 Pages 机制于 v4.24.2 引入）。核心文件清单、目录树、架构风格与各层职责见 [`agent-docs/structure.md`](agent-docs/structure.md)。
+要求 AstrBot `>= 4.29.0`（页面目录 `views/`、`views` 声明与 i18n `views.<name>.title` 均自 v4.29.0 起被读取；更早版本只认 `pages/`，插件会被 `astrbot_version` 拦在加载前）。核心文件清单、目录树、架构风格与各层职责见 [`agent-docs/structure.md`](agent-docs/structure.md)。
 
 ## 2. 目录结构与架构
 
@@ -46,8 +46,8 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。本项目**不声明
 - 全部 HTTP 端点在 **Web API 分区**用 `context.register_web_api()` 注册，路径统一 `f"/{PLUGIN_NAME}/{action}"`，不写字面量插件名；返回 `json_response(data)` / `error_response(msg, status_code=...)`，流式（SSE）用 `stream_response(gen())`。
 - SSE 帧固定三种：`{"type": "start", "total": N}` → `{"type": "result", "provider": {...}}` → `{"type": "done", "ok": N, "fail": N, "total": N}`；所有 `json.dumps` 必须 `ensure_ascii=False`。
 - 现有 12 个端点（新增前先核对是否重名）：`list`、`test`、`test_all`、`disable`、`failure_status`、`failure_reset`、`notify_config`（GET + POST）、`continuous/status`、`continuous/settings`、`continuous/check_now`、`continuous/history`。
-- 端点新增/改名/改返回结构 → 同步 `pages/status/` 调用方 + README「功能」「指令」描述。
-- 前端现状是 `pages/status/`（模板新标准为 `views/`，两处并存时只认 `views/`，见 [`agent-docs/views.md`](agent-docs/views.md)）：`app.js`（Tab1 模型连通性）与 `history-tab.js`（Tab2 持续检测）各自独立、均按 ES Module 加载；状态值统一 `"ok" | "fail" | "slow" | "unknown" | "running"`；插入 DOM 的外部文本必须经**本文件内**的 `escapeHtml()`（两个文件各维护一份）；颜色/尺寸走 `:root` 与 `[data-theme="dark"]` 的 CSS 变量。
+- 端点新增/改名/改返回结构 → 同步 `views/status/` 调用方 + README「功能」「指令」描述。
+- 前端在 `views/status/`（页面目录用新标准 `views/<name>/`，`pages/` 仅作兼容别名，两处并存时只认 `views/`，见 [`agent-docs/views.md`](agent-docs/views.md)）：`app.js`（Tab1 模型连通性）与 `history-tab.js`（Tab2 持续检测）各自独立、均按 ES Module 加载；状态值统一 `"ok" | "fail" | "slow" | "unknown" | "running"`；插入 DOM 的外部文本必须经**本文件内**的 `escapeHtml()`（两个文件各维护一份）；颜色/尺寸走 `:root` 与 `[data-theme="dark"]` 的 CSS 变量。
 - 页面新增/改名 → 同步 `.astrbot-plugin/i18n/` 的 `zh-CN.json` 与 `en-US.json`。
 
 ## 5. 配置与数据文件
@@ -61,7 +61,7 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。本项目**不声明
 - 新增或修改配置项必须**三处同步**：`_conf_schema.json` + 代码读取 + README 配置表。
 - 让用户选模型用 `_special: "select_provider"`，**留空 = 当前会话的对话模型**；解析见 [`agent-docs/llm.md`](agent-docs/llm.md)。
 - 依赖新版才有的字段或能力（如 `views` 的 ChatUI target）时，必须在 `metadata.yaml` 的 `astrbot_version` 写下限——旧版对未知字段**静默忽略**，填了不生效且不报错。
-- **页面显示名**：独立插件页的侧边栏 / 悬停卡片 / 详情页标题只认 `metadata.yaml` 的 `views[].title`，**不声明就回落成页面目录名**；目录名不像给人看的名词时声明一条最小 `views`（`name` 必须等于目录名）。`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默回落、页面与功能照常，属纯显示降级，不必因此抬高 `astrbot_version`。细则见 [`agent-docs/metadata.md`](agent-docs/metadata.md)。
+- **页面显示名**：独立插件页的侧边栏 / 悬停卡片 / 详情页标题只认 `metadata.yaml` 的 `views[].title`，**不声明就回落成页面目录名**；目录名不像给人看的名词时声明一条最小 `views`（`name` 必须等于目录名）。本项目已声明 `views: [{name: status, title: 模型状态检测}]`，标题另在 `.astrbot-plugin/i18n/` 的 `views.status.title` 按语言覆盖。`views` 目录、`views` 声明与 i18n 的 `views.<name>.title` 自 AstrBot 4.29.0 起被读取（4.30.0 起才有 ChatUI `target` / `actions`）；本项目页面已落在 `views/`，故下限取 `>=4.29.0`。细则见 [`agent-docs/metadata.md`](agent-docs/metadata.md)。
 
 ## 6. 指令注册与命令清单
 
@@ -99,9 +99,9 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。本项目**不声明
 - **功能未完整就不提提交**：中间态、验证未过、有未完成子项或待用户拍板取舍时，只汇报进度与下一步，不提示提交、也不问「要不要提交」；禁止用「需要提交的话告诉我，我给候选提交标题」被动等待。判定口径见 [`agent-docs/commit.md`](agent-docs/commit.md)「何时展示提交方案」。
 - **用户选定标题（或自拟并确认）后才 commit**；**禁止自动推送**：commit 后停手汇报，不得顺势 push；推送须复述用户本轮原话、展示待推提交（hash + 标题）与目标分支/tag，取得本轮确认后才推；授权一次性，不延续（确认 commit ≠ 授权 push）。
 - **版本号只在准备发布时递增**：日常提交不碰 `metadata.yaml` 的 `version`；一次发版汇总多个提交后才确认版本号，并把 `@register`、README 徽章、i18n 等辅助位置同步到同一新号。
-- **测试默认不写**：不主动新建测试文件、不为每次改动补测试、不把测试当提交门槛——只有用户明确要求「写测试 / 加单测」时才写。**禁止为「防止某实现被改回去」写测试**锁死内部细节（函数名、日志字符串、私有结构），那会让正常重构变红；验证靠 `python -m py_compile main.py`（改了 `pages/` 时加跑 `node --check pages/status/app.js`）与格式检查跑通，不靠断言实现。
+- **测试默认不写**：不主动新建测试文件、不为每次改动补测试、不把测试当提交门槛——只有用户明确要求「写测试 / 加单测」时才写。**禁止为「防止某实现被改回去」写测试**锁死内部细节（函数名、日志字符串、私有结构），那会让正常重构变红；验证靠 `python -m py_compile main.py`（改了 `views/` 时加跑 `node --check views/status/app.js`）与格式检查跑通，不靠断言实现。
 - 提交信息的内容标准（各 type 用法、scope、subject 长度、正文与 footer、提交粒度、正反例）、SemVer 档位与提交前验证命令见 [`agent-docs/commit.md`](agent-docs/commit.md)。
 
 ## 9. 最终检查清单
 
-三档清单（每次改动完成时 / 提交前 / 按需）见 [`agent-docs/checklist.md`](agent-docs/checklist.md)。每次收尾至少自查三条：日志来源只有 `astrbot.api`、README 与 CHANGELOG 已同步、`python -m py_compile main.py` 通过；改了 `pages/` 时另跑 `node --check pages/status/app.js`（无 node 则浏览器打开页面自检），动了图片报告/渲染链路时手动跑一次 `/模型状态` 确认 Pillow → `html_render` → 文本降级三条路径没断。
+三档清单（每次改动完成时 / 提交前 / 按需）见 [`agent-docs/checklist.md`](agent-docs/checklist.md)。每次收尾至少自查三条：日志来源只有 `astrbot.api`、README 与 CHANGELOG 已同步、`python -m py_compile main.py` 通过；改了 `views/` 时另跑 `node --check views/status/app.js views/status/history-tab.js`（无 node 则浏览器打开页面自检），动了图片报告/渲染链路时手动跑一次 `/模型状态` 确认 Pillow → `html_render` → 文本降级三条路径没断。

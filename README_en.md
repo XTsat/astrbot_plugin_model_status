@@ -67,6 +67,7 @@ The monitoring interval, timeout, alert threshold and cooldowns, and quiet hours
 
 ## FAQ
 
+- **The plugin will not load / the market says the AstrBot version is unsupported**: the plugin page uses the newer view directory, so it needs AstrBot **4.29.0 or newer**; on older versions upgrade AstrBot or stay on v1.2.1.
 - **The page says no model providers are loaded**: add and **enable** providers on the "Model Providers" page in the WebUI, then reload the plugin or refresh the page.
 - **Checks time out**: manual checks allow 45 seconds and continuous checks 30 seconds by default; on a slow network raise the timeout to between 5 and 300 seconds on the "Continuous Monitoring" page.
 - **Error text is truncated**: error details keep up to 500 characters; the full log is in the AstrBot console.

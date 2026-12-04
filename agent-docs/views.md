@@ -12,7 +12,7 @@
 ### 目录与启用
 - `views/<view_name>/index.html` 是唯一入口，没有 `index.html` 的目录会被忽略；`view_name` 用简单目录名（`panel`、`settings`），不要 `.`、`..`、点开头或含 `/`、`\`。
 - **页面被发现不需要声明**：把 `views/<view_name>/` 放好就会被自动发现为**独立插件页面**（默认宿主 `target: plugin_page`，走 Web API 那条线）——`views` 不是「让页面生效」的开关。旧 `pages/` 目录仅作兼容别名，新项目一律用 `views/`。新增/删除视图目录后要**重载插件**；只改静态资源刷新视图即可。
-- **WebUI 显示名要显式钉住**：侧边栏条目、悬停卡片与插件详情页标题都取视图 `title`，**不声明就回落成页面目录名**（`dashboard` 这类内部称呼会直接出现在侧边栏）。在意显示名就声明一条最小 `views`：`name` 必须等于页面目录名（否则声明落空），`title` / `description` 是默认文案、i18n 的 `views.<name>.title` 按语言覆盖；页面 `index.html` 的 `<title>` 只管浏览器标签页。**门槛**：`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默忽略、显示名回落成目录名而页面照常——纯显示降级，不必因此抬高 `astrbot_version`（细则见 [`metadata.md`](metadata.md) 的「views 与页面显示名」）。
+- **WebUI 显示名要显式钉住**：侧边栏条目、悬停卡片与插件详情页标题都取视图 `title`，**不声明就回落成页面目录名**（`dashboard` 这类内部称呼会直接出现在侧边栏）。在意显示名就声明一条最小 `views`：`name` 必须等于页面目录名（否则声明落空），`title` / `description` 是默认文案、i18n 的 `views.<name>.title` 按语言覆盖；页面 `index.html` 的 `<title>` 只管浏览器标签页。**门槛**：`views/<name>/` 目录、`views` 声明与 i18n `views.<name>.title` 自 AstrBot **4.29.0** 起被读取（ChatUI 的 `target` / `actions` 要 4.30.0+）；用 `views/` 就必须把 `metadata.yaml` 的 `astrbot_version` 下限写到 `>=4.29.0`，旧版只认 `pages/`，整页会消失（细则见 [`metadata.md`](metadata.md) 的「views 与页面显示名」）。
 - **其余能力越出默认范围时才声明**（漏写 = 静默不生效）：
   - 要把视图挂到 ChatUI 消息卡片或右侧工作台：`target: chat_message` / `chat_workbench` / `chat_workbench_with_launcher`（不声明就只会是独立页面，永远进不了聊天消息）；
   - 要允许视图提交交互动作：`actions: [...]` 动作白名单（**独立页面不要声明**，声明了加载直接报错）；
@@ -29,7 +29,7 @@
 
   要挂工作台再加 `target: chat_workbench_with_launcher`。
 - 前端**零构建**：原生 ES module + 自己的 CSS，不引入打包器、npm 依赖与第三方 UI 框架。
-- **`views/` 与 `pages/` 同时存在时只认 `views/`**：把旧页面从 `pages/` 迁到 `views/` 时整目录搬过去，别两处各留一份（另一份会静默不显示）。**本项目现状**：页面仍在 `pages/status/`（`index.html` + `style.css` + `app.js` + `history-tab.js`，两个 Tab 共用一页）；迁到 `views/status/` 属独立改动，需先与用户确认，在迁移完成前新增/修改页面继续落在 `pages/status/`。
+- **`views/` 与 `pages/` 同时存在时只认 `views/`**：把旧页面从 `pages/` 迁到 `views/` 时整目录搬过去，别两处各留一份（另一份会静默不显示）。**本项目现状**：页面在 `views/status/`（`index.html` + `style.css` + `app.js` + `history-tab.js`，两个 Tab 共用一页），已按本标准迁移，不再保留 `pages/` 副本；`views/` 自 AstrBot 4.29.0 起被读取，`metadata.yaml` 的 `astrbot_version` 下限相应为 `>=4.29.0`。
 
 ### 通信只走 bridge
 - 页面拿到的是 `window.AstrBotPluginView`（别名 `AstrBotPluginPage`），可用：`ready()`、`getContext()`、`getLocale()`、`getI18n()`、`t(key, fallback)`、`onContext(handler)`、`apiGet(ep, params)`、`apiPost(ep, body)`、`upload(ep, file)`（字段名固定 `file`）、`download(ep, params, filename)`、`subscribeSSE(ep, handlers, params)`、`unsubscribeSSE(id)`。

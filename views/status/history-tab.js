@@ -1,7 +1,7 @@
 // AstrBot 插件 Pages: 持续检测 Tab 前端
-// 通过 window.AstrBotPluginPage bridge 与后端 Web API 通信。
+// 通过插件视图 bridge（window.AstrBotPluginView，旧名 AstrBotPluginPage 为兼容别名）与后端 Web API 通信。
 // 此文件在 <script type="module"> 中加载，拥有独立模块作用域。
-const bridge = window.AstrBotPluginPage;
+const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 
 const state = {
   settings: null,

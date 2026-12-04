@@ -1,6 +1,7 @@
 // AstrBot Plugin Pages - Model Status Detection Frontend
-// Communicates with backend Web API via window.AstrBotPluginPage bridge.
-const bridge = window.AstrBotPluginPage;
+// Communicates with backend Web API via the plugin view bridge.
+// AstrBot >= 4.29 exposes window.AstrBotPluginView; AstrBotPluginPage stays as an alias.
+const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
 
 // 较慢判定阈值（ms）：响应正常但耗时超过此值视为 "slow"
 const SLOW_THRESHOLD_MS = 2000;

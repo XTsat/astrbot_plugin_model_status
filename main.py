@@ -1,6 +1,6 @@
 """AstrBot 插件:模型可用性检测 Web 界面
 
-在 AstrBot WebUI 的插件页面(pages/status/)中提供:
+在 AstrBot WebUI 的插件页面(views/status/)中提供:
 - 模型连通性(Tab 1):手动检测所有已加载模型提供器的可用性。
 - 持续检测(Tab 2):可选定时检测并记录历史状态,
   以状态页(status page)形式展示可用率与 7×24 小时状态时间线。

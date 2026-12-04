@@ -17,7 +17,7 @@
 | `LICENSE` | ✅ | 许可证（本项目为 AGPL-3.0） |
 | `logo.png` | ✅ | 插件图标 |
 | `cjk_font.ttf` | ✅ | 自带 CJK 字体（Pillow 渲染图片报告，不依赖系统字体） |
-| `pages/status/` | ✅ | WebUI 页面（原生 JS，无框架无构建，两个 Tab 共用一个页面） |
+| `views/status/` | ✅ | 插件视图页（原生 JS，无框架无构建，两个 Tab 共用一个页面） |
 | `.astrbot-plugin/i18n/` | ✅ | 插件页面标题/描述 i18n（`zh-CN.json` / `en-US.json`） |
 | `agent-docs/` | ✅ | **模板细则页**（随模板复制而来，不是项目文档，本项目原在 `docs/`）；项目自己的额外文档另放 `docs/` |
 | `.gitignore` | 可选 | Git 忽略规则 |
@@ -38,14 +38,14 @@ astrbot_plugin_model_status/
 ├── logo.png                # 插件图标
 ├── cjk_font.ttf            # 自带 CJK 字体（Pillow 渲染图片报告）
 ├── .astrbot-plugin/i18n/   # 页面标题/描述 i18n（zh-CN.json / en-US.json）
-└── pages/status/           # WebUI 页面（两个 Tab 共用一个页面）
+└── views/status/           # 插件视图页（两个 Tab 共用一个页面）
     ├── index.html          # 页面骨架 + Tab 导航 + 内联 tab 切换
     ├── style.css           # 全部样式（浅/深色主题 CSS 变量）
     ├── app.js              # Tab1 模型连通性（ES Module）
     └── history-tab.js      # Tab2 持续检测（ES Module）
 ```
 
-> 模板的新标准目录是 `views/<view>/`（`pages/` 仅作兼容别名，见 [`views.md`](views.md)）；本项目当前仍在 `pages/status/`，迁移需单独与用户确认，**两处同时存在时只有 `views/` 生效**，不要各留一份。
+> 页面目录用 `views/<view>/`（`pages/` 仅作兼容别名，见 [`views.md`](views.md)）；本项目已迁到 `views/status/`，**两处同时存在时只有 `views/` 生效**，不要再放回 `pages/`。`views/` 自 AstrBot 4.29.0 起被读取，故 `metadata.yaml` 的 `astrbot_version` 下限为 `>=4.29.0`。
 
 ## 架构倾向
 
@@ -63,7 +63,7 @@ AstrBot 插件有两种主流架构风格，**新建项目时二选一，全程�
 - 所有后端逻辑在 `main.py` 一个文件中，通过注释分隔条组织，实际分区顺序为：
   `# 内部工具方法 → # Web API → # 持续检测:数据持久化 → # 持续检测:状态聚合 → # 持续检测:执行与调度 → # 持续检测:Web API → # 聊天命令: /模型状态 → # 生命周期`
 - 分隔条写法沿用既有风格：主分区用 `# ---------------------------------------------------------------- #` + 下一行 `# 分区名`（缩进 4 空格，位于类内）；方法内部的次要区块用 `# ---- 区块名 ----`
-- 新增方法按职责放入对应分区，不新增未登记的分区；前端与 i18n 例外（`pages/status/`、`.astrbot-plugin/i18n/` 独立成目录，不受单文件约束）
+- 新增方法按职责放入对应分区，不新增未登记的分区；前端与 i18n 例外（`views/status/`、`.astrbot-plugin/i18n/` 独立成目录，不受单文件约束）
 
 分层多文件风格（本项目**不采用**，仅供其它插件参考）：
 

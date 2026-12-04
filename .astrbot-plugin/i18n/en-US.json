@@ -1,12 +1,8 @@
 {
-  "pages": {
+  "views": {
     "status": {
       "title": "Model Status",
       "description": "Manually check the availability of all model providers, grouped by provider adapter."
-    },
-    "history": {
-      "title": "Continuous Monitoring",
-      "description": "Optional scheduled checks with history, uptime percentages and a 7-day timeline."
     }
   }
 }
