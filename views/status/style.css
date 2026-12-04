@@ -66,6 +66,12 @@
   box-sizing: border-box;
 }
 
+/* hidden 属性必须永远生效：组件的 display（flex / inline-flex）会盖掉浏览器默认的
+   [hidden] { display: none }，导致「关了还显示」——历史记录弹窗曾因此常驻遮挡页面。 */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   padding: 28px 32px;
@@ -1164,7 +1170,7 @@ body {
   backdrop-filter: blur(4px);
 }
 
-.history-modal.hidden {
+.history-modal[hidden] {
   display: none;
 }
 
